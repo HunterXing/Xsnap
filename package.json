@@ -12,21 +12,15 @@
     "url": "https://github.com/HunterXing/Xsnap/issues"
   },
   "license": "MIT",
-  "main": "src/main/index.js",
+  "private": true,
   "scripts": {
     "build:overlay": "node scripts/build-overlay.mjs",
-    "start": "npm run build:overlay && electron .",
-    "pack": "npm run build:overlay && electron-builder --dir",
-    "dist:linux": "npm run build:overlay && electron-builder --linux --x64 --arm64 --publish never",
-    "dist:mac": "npm run build:overlay && electron-builder --mac --x64 --arm64 --publish never",
-    "dist:win": "npm run build:overlay && electron-builder --win --x64 --arm64 --publish never"
-  },
-  "dependencies": {
-    "electron-updater": "6.8.11"
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "npm run build:overlay && tauri build"
   },
   "devDependencies": {
-    "electron": "44.7.0",
-    "electron-builder": "26.18.0",
+    "@tauri-apps/cli": "^2.9.0",
     "typescript": "^5.9.3"
   }
 }
