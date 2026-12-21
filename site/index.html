@@ -275,6 +275,8 @@
   }
   .dl-link:hover { background: rgba(91,140,255,.18); border-color: rgba(91,140,255,.45); transform: translateX(2px); }
   .dl-link span.ext { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+  .dl-link.disabled { opacity: .5; pointer-events: none; cursor: default; }
+  .dl-link.disabled:hover { transform: none; }
   .dl-note { font-size: 12.5px; color: var(--muted-2); line-height: 1.7; }
   .dl-foot { margin-top: 22px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 16px 20px; border-radius: 16px; background: rgba(255,255,255,.035); border: 1px dashed rgba(255,255,255,.14); font-size: 13px; color: var(--muted); }
   .dl-foot a { color: #a9c0ff; }
@@ -484,7 +486,7 @@
             <div><b>Windows</b><small>arm64 · Windows on ARM</small></div>
           </div>
           <div class="dl-links">
-            <a class="dl-link" href="https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Windows-arm64.exe"><span>Windows arm64 安装包</span><span class="ext">.exe</span></a>
+            <span class="dl-link disabled"><span>Windows arm64 安装包</span><span class="ext">暂未提供</span></span>
           </div>
         </div>
         <div class="dl-card" data-os="macos" data-arch="arm64">
@@ -525,8 +527,8 @@
             <div><b>Linux</b><small>arm64 · AppImage / deb</small></div>
           </div>
           <div class="dl-links">
-            <a class="dl-link" href="https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-arm64.AppImage"><span>Linux arm64 通用包</span><span class="ext">.AppImage</span></a>
-            <a class="dl-link" href="https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-arm64.deb"><span>Linux arm64 安装包</span><span class="ext">.deb</span></a>
+            <span class="dl-link disabled"><span>Linux arm64 通用包</span><span class="ext">暂未提供</span></span>
+            <span class="dl-link disabled"><span>Linux arm64 安装包</span><span class="ext">暂未提供</span></span>
           </div>
         </div>
       </div>
@@ -625,12 +627,13 @@
     var cards = document.querySelectorAll('.dl-card');
     var matched = null;
     cards.forEach(function (card) {
-      var isMatch = card.getAttribute('data-os') === detect.os && card.getAttribute('data-arch') === detect.arch;
+      var hasLink = Boolean(card.querySelector('a.dl-link'));
+      var isMatch = hasLink && card.getAttribute('data-os') === detect.os && card.getAttribute('data-arch') === detect.arch;
       card.classList.toggle('recommended', isMatch);
       if (isMatch) matched = card;
     });
     if (matched) {
-      var link = matched.querySelector('.dl-link');
+      var link = matched.querySelector('a.dl-link');
       if (link) {
         var href = link.getAttribute('href');
         var label = document.getElementById('hero-download-label');

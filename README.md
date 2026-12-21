@@ -25,11 +25,11 @@
 | 平台 | 架构 | 文件 |
 | --- | --- | --- |
 | Windows | x64 | [Xsnap-Windows-x64.exe](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Windows-x64.exe) |
-| Windows | arm64 | [Xsnap-Windows-arm64.exe](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Windows-arm64.exe) |
+| Windows | arm64 | 暂未提供（后续版本补齐） |
 | macOS | arm64 | [Xsnap-macOS-arm64.dmg](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-macOS-arm64.dmg) |
 | macOS | x64 | [Xsnap-macOS-x64.dmg](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-macOS-x64.dmg) |
 | Linux | x64 | [Xsnap-Linux-x64.AppImage](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-x64.AppImage) / [.deb](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-x64.deb) |
-| Linux | arm64 | [Xsnap-Linux-arm64.AppImage](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-arm64.AppImage) / [.deb](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-arm64.deb) |
+| Linux | arm64 | 暂未提供（后续版本补齐） |
 
 > macOS 首次截图需在「系统设置 → 隐私与安全性 → 屏幕录制」中授权 Xsnap。
 > Linux 下 OCR 需要安装 `tesseract-ocr`（中文语言包 `tesseract-ocr-chi-sim`）。
