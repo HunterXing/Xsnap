@@ -1,0 +1,103 @@
+# Xsnap
+
+跨平台截图工具：**框选标注 · 智能选区 · OCR 文字提取 · 快捷翻译 · 贴图置顶**，基于 **Rust + Tauri 2** 构建，开源免费（MIT）。
+
+官网：<https://xsnap.fibona.cn> · 下载：<https://github.com/HunterXing/Xsnap/releases/latest>
+
+![Xsnap 截图](docs/screenshots/overlay.png)
+
+## 功能特性
+
+- **区域截图**：默认快捷键 `Ctrl/Cmd + Shift + X`（设置页可修改），支持多显示器、HiDPI。
+- **智能选区**：鼠标悬停自动识别窗口 / 弹窗 / 控件边界，`Tab` 切换候选，拖动自由框选。
+- **标注工具**：矩形、椭圆、直线、箭头、画笔、马赛克、文字、序号；支持撤销 / 重做、颜色与粗细、文字字号。
+- **OCR 文字提取**：macOS 使用系统 Vision 框架（离线、无需安装），Linux / Windows 使用 tesseract。
+- **快捷翻译**：选区 OCR 后按规则翻译（必应免费源开箱即用；支持有道智云 AppKey/AppSecret）。
+- **贴图置顶**：把选区钉在桌面最上层，可拖动、按 `Esc` 关闭。
+- **复制 / 保存**：复制到剪贴板或保存为 PNG（可配置默认保存目录）。
+- **设置页**：快捷键、开机自启、保存目录、OCR 语言、翻译源与规则、自动更新。
+- **赞赏页**：支付宝 / 微信收款码（用户自愿打赏）。
+- **系统托盘**：左键打开设置，右键菜单提供截图 / 设置 / 赞赏 / 检查更新 / 退出。
+- **自动更新**：签名校验 + GitHub Releases 更新源。
+
+## 下载
+
+| 平台 | 架构 | 文件 |
+| --- | --- | --- |
+| Windows | x64 | [Xsnap-Windows-x64.exe](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Windows-x64.exe) |
+| Windows | arm64 | [Xsnap-Windows-arm64.exe](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Windows-arm64.exe) |
+| macOS | arm64 | [Xsnap-macOS-arm64.dmg](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-macOS-arm64.dmg) |
+| macOS | x64 | [Xsnap-macOS-x64.dmg](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-macOS-x64.dmg) |
+| Linux | x64 | [Xsnap-Linux-x64.AppImage](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-x64.AppImage) / [.deb](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-x64.deb) |
+| Linux | arm64 | [Xsnap-Linux-arm64.AppImage](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-arm64.AppImage) / [.deb](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-arm64.deb) |
+
+> macOS 首次截图需在「系统设置 → 隐私与安全性 → 屏幕录制」中授权 Xsnap。
+> Linux 下 OCR 需要安装 `tesseract-ocr`（中文语言包 `tesseract-ocr-chi-sim`）。
+
+## 从源码构建
+
+依赖：Rust（stable）、Node.js ≥ 18。
+
+```bash
+# 1. 生成覆盖层脚本（TypeScript → JS）
+npm install
+npm run build:overlay
+
+# 2. 构建当前平台安装包
+npm run tauri build
+# 或直接用 cargo
+cargo install tauri-cli --version "^2"
+cd src-tauri && cargo tauri build
+```
+
+Linux 构建依赖（Debian/Ubuntu）：
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+  librsvg2-dev patchelf libxdo-dev libpipewire-0.3-dev libgbm-dev libclang-dev
+```
+
+产物位于 `src-tauri/target/release/bundle/`。
+
+### 自动更新签名
+
+发布新版本时需要签名密钥（不入库）：
+
+```bash
+npm run tauri signer generate -- -w ~/.tauri/xsnap.key
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/xsnap.key)"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="<password>"
+npm run tauri build
+```
+
+构建完成后更新 `latest.json` 并上传到 GitHub Release。
+
+## 项目结构
+
+```
+xsnap/
+├── src/renderer/          # 前端页面（overlay 覆盖层 / settings 设置 / donate 赞赏 / pin 贴图）
+│   ├── overlay.ts         # 覆盖层主逻辑（框选、标注、OCR、翻译、贴图）
+│   ├── ztools-bridge.js   # window.ztools 兼容层（Tauri invoke）
+│   ├── xsnap-bridge.js    # 设置页 API 桥接
+│   └── translate-core.js  # 翻译核心（必应 / 有道）
+├── src-tauri/             # Rust 后端（Tauri 2）
+│   ├── src/overlay.rs     # 屏幕捕获、覆盖层窗口生命周期
+│   ├── src/ocr.rs         # OCR（macOS Vision / tesseract）
+│   ├── src/windows.rs     # 设置 / 赞赏 / 贴图窗口、系统托盘
+│   ├── src/settings.rs    # 设置与键值存储
+│   └── src/lib.rs         # 命令注册、剪贴板、对话框、更新、单实例
+├── resources/             # 图标、托盘图标、macOS OCR 助手、赞赏收款码
+├── build/                 # 应用图标源文件
+└── scripts/build-overlay.mjs
+```
+
+## 说明
+
+- 设置文件位于系统应用配置目录（Linux: `~/.config/cn.fibona.xsnap/`，macOS: `~/Library/Application Support/cn.fibona.xsnap/`，Windows: `%APPDATA%\cn.fibona.xsnap\`）。
+- 赞赏页收款码图片在 `resources/donate/alipay.png`、`resources/donate/wechat.png`，替换为实际图片后重新构建即可。
+- 翻译功能中「必应免费」来源为非官方公开接口，可能受网络或服务改版影响；可切换为有道智云官方 API。
+
+## 许可
+
+[MIT](LICENSE) © 2026 HunterXing

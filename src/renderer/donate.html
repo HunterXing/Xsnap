@@ -145,5 +145,27 @@
 
       <div class="foot">小小心意，万分感谢 · Xsnap</div>
     </div>
+    <script src="xsnap-bridge.js"></script>
+    <script>
+      // 收款码图片从应用资源加载（Tauri 打包后相对路径不可用，改走桥接 API）。
+      ;(function () {
+        if (!window.xsnap || !window.xsnap.getDonateImages) return
+        window.xsnap
+          .getDonateImages()
+          .then(function (images) {
+            if (images && images.alipay) {
+              var a = document.getElementById('qr-alipay')
+              if (a) a.src = images.alipay
+            }
+            if (images && images.wechat) {
+              var w = document.getElementById('qr-wechat')
+              if (w) w.src = images.wechat
+            }
+          })
+          .catch(function (error) {
+            console.warn('[xsnap] 加载收款码图片失败:', error)
+          })
+      })()
+    </script>
   </body>
 </html>

@@ -1,0 +1,622 @@
+mod ocr;
+mod overlay;
+mod settings;
+mod windows;
+
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// 全局应用状态。
+pub struct AppState {
+    pub store: settings::Store,
+    pub settings: Mutex<settings::Settings>,
+    pub storage: Mutex<Map<String, Value>>,
+    pub session: Mutex<Option<overlay::CaptureSession>>,
+    pub pin_images: Mutex<HashMap<String, String>>,
+    pub pin_counter: AtomicU64,
+    pub quitting: AtomicBool,
+    /// 常驻剪贴板实例：X11 下需持有所有权才能让其他程序读取到内容。
+    pub clipboard: Mutex<Option<arboard::Clipboard>>,
+}
+
+// ---------------------------------------------------------------------------
+// 设置
+// ---------------------------------------------------------------------------
+
+/// 渲染进程调试日志。
+#[tauri::command]
+fn js_log(message: String) {
+    eprintln!("[xsnap:js] {message}");
+}
+
+#[tauri::command]
+fn settings_get(state: State<AppState>) -> settings::Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+fn apply_shortcut(app: &AppHandle, accelerator: &str) -> bool {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let accelerator = accelerator.trim();
+    if accelerator.is_empty() {
+        return false;
+    }
+    let manager = app.global_shortcut();
+    let _ = manager.unregister_all();
+    match manager.register(accelerator) {
+        Ok(_) => true,
+        Err(err) => {
+            eprintln!("[xsnap] 注册快捷键 {accelerator} 失败: {err}");
+            false
+        }
+    }
+}
+
+#[tauri::command]
+fn settings_set(app: AppHandle, state: State<AppState>, patch: Value) -> Value {
+    use tauri_plugin_autostart::ManagerExt as _;
+    let mut guard = state.settings.lock().unwrap();
+    let mut next = guard.clone();
+    let mut new_shortcut: Option<String> = None;
+    let mut autostart_change: Option<bool> = None;
+    if let Some(object) = patch.as_object() {
+        if let Some(value) = object.get("shortcut").and_then(|v| v.as_str()) {
+            let shortcut: String = value.trim().chars().take(64).collect();
+            if shortcut != next.shortcut {
+                next.shortcut = shortcut.clone();
+                new_shortcut = Some(shortcut);
+            }
+        }
+        if let Some(value) = object.get("autoStart").and_then(|v| v.as_bool()) {
+            if value != next.auto_start {
+                next.auto_start = value;
+                autostart_change = Some(value);
+            }
+        }
+        if let Some(value) = object.get("saveDir").and_then(|v| v.as_str()) {
+            next.save_dir = value.trim().to_string();
+        }
+        if let Some(value) = object.get("ocrLang").and_then(|v| v.as_str()) {
+            next.ocr_lang = value.trim().chars().take(32).collect();
+        }
+        if let Some(value) = object.get("autoCheckUpdate").and_then(|v| v.as_bool()) {
+            next.auto_check_update = value;
+        }
+        if let Some(value) = object.get("firstRun").and_then(|v| v.as_bool()) {
+            next.first_run = value;
+        }
+    }
+    let mut shortcut_ok = true;
+    if let Some(shortcut) = new_shortcut {
+        shortcut_ok = apply_shortcut(&app, &shortcut);
+    }
+    if let Some(enabled) = autostart_change {
+        let manager = app.autolaunch();
+        let result = if enabled {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
+        if let Err(err) = result {
+            eprintln!("[xsnap] 应用开机自启设置失败: {err}");
+        }
+    }
+    state.store.save_settings(&next);
+    *guard = next.clone();
+    json!({ "settings": next, "shortcutOk": shortcut_ok })
+}
+
+#[tauri::command]
+fn app_info(app: AppHandle, state: State<AppState>) -> Value {
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let save_dir = state.settings.lock().unwrap().save_dir.clone();
+    let default_save_dir = app
+        .path()
+        .picture_dir()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default();
+    json!({
+        "version": app.package_info().version.to_string(),
+        "platform": platform,
+        "arch": arch,
+        "runtime": "Tauri 2",
+        "electron": "",
+        "ocr": ocr::describe_engine(&app),
+        "defaultSaveDir": default_save_dir,
+        "saveDir": save_dir,
+        "releasesUrl": "https://github.com/HunterXing/Xsnap/releases",
+        "repoUrl": "https://github.com/HunterXing/Xsnap"
+    })
+}
+
+#[tauri::command]
+async fn choose_directory(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let builder = app.dialog().file();
+    let folder = tauri::async_runtime::spawn_blocking(move || builder.blocking_pick_folder())
+        .await
+        .ok()?;
+    folder
+        .and_then(|file_path| file_path.into_path().ok())
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn open_donate(app: AppHandle) {
+    windows::show_donate(&app);
+}
+
+// ---------------------------------------------------------------------------
+// 键值存储（翻译设置等）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn db_get_all(state: State<AppState>) -> Map<String, Value> {
+    state.storage.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn db_set(state: State<AppState>, key: String, value: Value) -> bool {
+    let mut guard = state.storage.lock().unwrap();
+    guard.insert(key, value);
+    state.store.save_storage(&guard);
+    true
+}
+
+#[tauri::command]
+fn db_remove(state: State<AppState>, key: String) -> bool {
+    let mut guard = state.storage.lock().unwrap();
+    guard.remove(&key);
+    state.store.save_storage(&guard);
+    true
+}
+
+// ---------------------------------------------------------------------------
+// 剪贴板 / 路径 / 文件 / OCR
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn copy_text(state: State<AppState>, text: String) -> Result<bool, String> {
+    let mut guard = state.clipboard.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|err| err.to_string())?);
+    }
+    guard
+        .as_mut()
+        .unwrap()
+        .set_text(text)
+        .map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn copy_image(state: State<AppState>, data_url: String) -> Result<bool, String> {
+    let encoded = data_url
+        .split_once(',')
+        .map(|(_, payload)| payload)
+        .unwrap_or(&data_url);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|err| format!("图片 data URL 解码失败: {err}"))?;
+    let image = image::load_from_memory(&bytes)
+        .map_err(|err| format!("图片解码失败: {err}"))?
+        .to_rgba8();
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let mut guard = state.clipboard.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|err| err.to_string())?);
+    }
+    guard
+        .as_mut()
+        .unwrap()
+        .set_image(arboard::ImageData {
+            width,
+            height,
+            bytes: image.into_raw().into(),
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn get_path(app: AppHandle, state: State<AppState>, name: String) -> String {
+    if name == "pictures" {
+        let save_dir = state.settings.lock().unwrap().save_dir.clone();
+        if !save_dir.is_empty() {
+            return save_dir;
+        }
+    }
+    let resolver = app.path();
+    let result = match name.as_str() {
+        "pictures" => resolver.picture_dir(),
+        "home" => resolver.home_dir(),
+        "downloads" => resolver.download_dir(),
+        "documents" => resolver.document_dir(),
+        "temp" => resolver.temp_dir(),
+        _ => resolver.home_dir(),
+    };
+    result
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Deserialize)]
+struct DialogFilter {
+    name: String,
+    extensions: Vec<String>,
+}
+
+#[tauri::command]
+async fn show_save_dialog(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    title: Option<String>,
+    default_path: Option<String>,
+    filters: Option<Vec<DialogFilter>>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    // 覆盖层窗口是 always_on_top 的全屏窗口，若不临时取消置顶，保存对话框会被压在下面。
+    let (overlay_labels, focus_label) = {
+        let guard = state.session.lock().unwrap();
+        match guard.as_ref() {
+            Some(session) => (session.labels.clone(), session.focus_label.clone()),
+            None => (Vec::new(), None),
+        }
+    };
+    for label in &overlay_labels {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.set_always_on_top(false);
+        }
+    }
+    let mut builder = app.dialog().file();
+    if let Some(title) = title {
+        builder = builder.set_title(title);
+    }
+    if let Some(default_path) = default_path {
+        let path = std::path::Path::new(&default_path);
+        if let Some(file_name) = path.file_name() {
+            builder = builder.set_file_name(file_name.to_string_lossy().to_string());
+        }
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                builder = builder.set_directory(parent.to_path_buf());
+            }
+        }
+    }
+    if let Some(filters) = filters {
+        for filter in filters {
+            let extensions: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
+            builder = builder.add_filter(filter.name, &extensions);
+        }
+    }
+    let selected = tauri::async_runtime::spawn_blocking(move || builder.blocking_save_file())
+        .await
+        .ok()
+        .flatten();
+    for label in &overlay_labels {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.set_always_on_top(true);
+        }
+    }
+    if let Some(label) = focus_label {
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.set_focus();
+        }
+    }
+    Ok(selected
+        .and_then(|file_path| file_path.into_path().ok())
+        .map(|path| path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+fn write_file(path: String, data: String, encoding: Option<String>) -> Value {
+    let bytes = if encoding.as_deref() == Some("base64") {
+        base64::engine::general_purpose::STANDARD.decode(data.trim())
+    } else {
+        Ok(data.into_bytes())
+    };
+    match bytes {
+        Ok(bytes) => match std::fs::write(&path, bytes) {
+            Ok(_) => json!({ "success": true }),
+            Err(err) => json!({ "success": false, "error": err.to_string() }),
+        },
+        Err(err) => json!({ "success": false, "error": format!("无效的 base64 数据: {err}") }),
+    }
+}
+
+#[tauri::command]
+async fn ocr_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    data_url: String,
+    lang: Option<String>,
+) -> Result<Value, String> {
+    let configured = state.settings.lock().unwrap().ocr_lang.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ocr::run_ocr(&app, &data_url, lang.as_deref(), &configured)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// 网络请求代理：渲染进程的翻译请求经 Rust 侧发出（绕过 WebView CORS 并沿用系统代理）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpRequestOptions {
+    method: Option<String>,
+    headers: Option<HashMap<String, String>>,
+    body: Option<String>,
+}
+
+#[tauri::command]
+async fn http_request(url: String, options: Option<HttpRequestOptions>) -> Result<Value, String> {
+    let options = options.unwrap_or(HttpRequestOptions {
+        method: None,
+        headers: None,
+        body: None,
+    });
+    let method_name = options
+        .method
+        .unwrap_or_else(|| "GET".into())
+        .to_uppercase();
+    let method = reqwest::Method::from_bytes(method_name.as_bytes())
+        .map_err(|err| format!("无效的请求方法: {err}"))?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let mut request = client.request(method, &url);
+    if let Some(headers) = options.headers {
+        for (key, value) in headers {
+            request = request.header(&key, &value);
+        }
+    }
+    if let Some(body) = options.body {
+        request = request.body(body);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| format!("网络请求失败: {err}"))?;
+    let status = response.status().as_u16();
+    let body = response.text().await.map_err(|err| err.to_string())?;
+    Ok(json!({ "status": status, "body": body }))
+}
+
+// ---------------------------------------------------------------------------
+// 自动更新
+// ---------------------------------------------------------------------------
+
+fn emit_update_state(app: &AppHandle, payload: Value) {
+    let _ = app.emit("xsnap:update-state", payload);
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Value {
+    use tauri_plugin_updater::UpdaterExt;
+    let current = app.package_info().version.to_string();
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(err) => return json!({ "status": "error", "message": err.to_string() }),
+    };
+    match updater.check().await {
+        Ok(Some(update)) => {
+            json!({ "status": "available", "version": update.version, "current": current })
+        }
+        Ok(None) => json!({ "status": "not-available", "version": current }),
+        Err(err) => json!({ "status": "error", "message": err.to_string() }),
+    }
+}
+
+#[tauri::command]
+async fn download_update(app: AppHandle) -> Value {
+    use tauri_plugin_updater::UpdaterExt;
+    emit_update_state(&app, json!({ "status": "checking" }));
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(err) => return json!({ "status": "error", "message": err.to_string() }),
+    };
+    let update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            emit_update_state(&app, json!({ "status": "not-available" }));
+            return json!({ "status": "not-available" });
+        }
+        Err(err) => {
+            let message = err.to_string();
+            emit_update_state(&app, json!({ "status": "error", "message": message }));
+            return json!({ "status": "error", "message": message });
+        }
+    };
+    emit_update_state(&app, json!({ "status": "downloading", "percent": 0 }));
+    let app_chunk = app.clone();
+    let mut downloaded: u64 = 0;
+    let mut last_percent: u64 = 0;
+    let result = update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                downloaded += chunk_length as u64;
+                if let Some(total) = content_length {
+                    if total > 0 {
+                        let percent = (downloaded * 100 / total).min(100);
+                        if percent != last_percent {
+                            last_percent = percent;
+                            emit_update_state(
+                                &app_chunk,
+                                json!({ "status": "downloading", "percent": percent }),
+                            );
+                        }
+                    }
+                }
+            },
+            || {},
+        )
+        .await;
+    match result {
+        Ok(_) => {
+            emit_update_state(&app, json!({ "status": "downloaded" }));
+            app.restart();
+        }
+        Err(err) => {
+            let message = err.to_string();
+            emit_update_state(&app, json!({ "status": "error", "message": message }));
+            json!({ "status": "error", "message": message })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 应用入口
+// ---------------------------------------------------------------------------
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            eprintln!("[xsnap] single-instance args: {args:?}");
+            if args.iter().any(|arg| arg == "--capture") {
+                overlay::start_capture(app);
+            } else {
+                windows::show_settings(app);
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        overlay::start_capture(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            let store = settings::Store::new(config_dir);
+            let settings = store.load_settings();
+            let storage = store.load_storage();
+            let state = AppState {
+                store,
+                settings: Mutex::new(settings.clone()),
+                storage: Mutex::new(storage),
+                session: Mutex::new(None),
+                pin_images: Mutex::new(HashMap::new()),
+                pin_counter: AtomicU64::new(0),
+                quitting: AtomicBool::new(false),
+                clipboard: Mutex::new(None),
+            };
+            app.manage(state);
+
+            windows::setup_tray(app.handle())?;
+
+            {
+                use tauri_plugin_autostart::ManagerExt as _;
+                let manager = app.autolaunch();
+                if settings.auto_start {
+                    if let Err(err) = manager.enable() {
+                        eprintln!("[xsnap] 启用开机自启失败: {err}");
+                    }
+                } else {
+                    let _ = manager.disable();
+                }
+            }
+
+            if !apply_shortcut(app.handle(), &settings.shortcut) {
+                let _ = apply_shortcut(app.handle(), &settings::Settings::default().shortcut);
+            }
+
+            let args: Vec<String> = std::env::args().collect();
+            if args.iter().any(|arg| arg == "--capture") {
+                overlay::start_capture(app.handle());
+            } else if !args.iter().any(|arg| arg == "--hidden") {
+                windows::show_settings(app.handle());
+            }
+
+            // 启动后静默检查更新（可关闭）。
+            if settings.auto_check_update {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(4000).await;
+                    let value = check_update(handle.clone()).await;
+                    if value.get("status").and_then(|v| v.as_str()) == Some("available") {
+                        emit_update_state(&handle, value);
+                    }
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            settings_get,
+            settings_set,
+            app_info,
+            choose_directory,
+            open_external,
+            open_donate,
+            db_get_all,
+            db_set,
+            db_remove,
+            js_log,
+            copy_image,
+            copy_text,
+            get_path,
+            show_save_dialog,
+            write_file,
+            ocr_image,
+            http_request,
+            check_update,
+            download_update,
+            overlay::get_displays,
+            overlay::get_capture_image,
+            overlay::overlay_ready,
+            overlay::finish_session,
+            overlay::start_capture_command,
+            windows::create_pin,
+            windows::pin_get_image,
+            windows::get_donate_images,
+        ])
+        .build(tauri::generate_context!())
+        .expect("启动 Xsnap 失败")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    let state = app_handle.state::<AppState>();
+                    if !state.quitting.load(Ordering::SeqCst) {
+                        api.prevent_exit();
+                    }
+                }
+            }
+        });
+}
+
+async fn tokio_sleep(ms: u64) {
+    tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms)))
+        .await
+        .ok();
+}

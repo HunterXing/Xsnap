@@ -219,7 +219,8 @@
       controller.abort()
     }, timeoutMs)
     try {
-      return await fetch(url, Object.assign({}, options || {}, { signal: controller.signal }))
+      var doFetch = window.__xsnapFetch || fetch
+      return await doFetch(url, Object.assign({}, options || {}, { signal: controller.signal }))
     } catch (error) {
       if (error && error.name === 'AbortError') {
         throw new Error('翻译请求超时，请检查网络后重试')

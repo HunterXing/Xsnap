@@ -4,8 +4,9 @@ out/
 *.log
 .DS_Store
 test-results/
-src/renderer/overlay.js
+.testshots/
 
 target/
 _electron_draft/
 PLAN.md
+src-tauri/gen/

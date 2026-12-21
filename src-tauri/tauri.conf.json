@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Xsnap",
+  "version": "1.0.0",
+  "identifier": "cn.fibona.xsnap",
+  "build": {
+    "frontendDist": "../src/renderer"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "macOSPrivateApi": true,
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "跨平台截图工具：框选、标注、OCR、翻译与贴图",
+    "longDescription": "Xsnap 是一款开源免费的跨平台截图工具，支持区域截图、标注、马赛克、文字识别（OCR）、快捷翻译与贴图置顶。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "publisher": "HunterXing",
+    "copyright": "© 2026 HunterXing",
+    "licenseFile": "../LICENSE",
+    "resources": {
+      "../resources/bin/macos-ocr": "bin/macos-ocr"
+    },
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "-"
+    },
+    "linux": {
+      "deb": {
+        "depends": []
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/HunterXing/Xsnap/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzODNFNjVFMkM0RjBBMzkKUldRNUNrOHNYdWFEUTRDditVbDFRMlNTSS9tYndJa1JvbnRoWHJGNWFmYVVraHFhdlZRTmVUNVEK"
+    }
+  }
+}

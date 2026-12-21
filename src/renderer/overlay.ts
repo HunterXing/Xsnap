@@ -216,70 +216,66 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * 捕获指定显示器的冻结画面（覆盖层与显示器一一对应，避免 macOS 跨屏窗口受限）。
+ * 读取 Rust 侧预捕获的指定显示器冻结画面（覆盖层与显示器一一对应）。
  * @param display 目标显示器。
  * @returns 截图数据与原生像素缩放比。
- * @throws 无法获取桌面捕获源或画面为空时抛出错误。
+ * @throws 无法获取预捕获画面时抛出错误。
  */
 async function captureDisplay(
   display: any
 ): Promise<{ id: string; width: number; height: number; imageDataURL: string; scale: number }> {
-  const displayScale = Math.max(1, display.scaleFactor || 1)
-  const physicalWidth = Math.max(1, Math.round(display.size.width * displayScale))
-  const physicalHeight = Math.max(1, Math.round(display.size.height * displayScale))
-  const sources = await ztools.desktopCaptureSources({
-    types: ['screen'],
-    thumbnailSize: { width: physicalWidth, height: physicalHeight },
-    fetchWindowIcons: false
-  })
-  const source =
-    (sources || []).find(
-      (item: any) => item.display_id && String(item.display_id) === String(display.id)
-    ) ??
-    (sources.length === 1 ? sources[0] : undefined) ??
-    sources.find((item: any) => !item.thumbnail?.isEmpty?.()) ??
-    sources[0]
-  if (!source || !source.thumbnail || source.thumbnail.isEmpty?.()) {
+  const imageDataURL = await ztools.getCaptureImage(String(display.id))
+  if (!imageDataURL) {
     throw new Error('无法获取屏幕画面：请确认桌面会话可捕获屏幕（macOS 需授予屏幕录制权限）')
-  }
-  let thumbnail = source.thumbnail
-  const actual = thumbnail.getSize()
-  if (!actual || actual.width <= 0 || actual.height <= 0) {
-    throw new Error('获取到的屏幕截图为空')
-  }
-  // 某些平台返回的缩略图尺寸与请求不一致时，按显示器物理尺寸规范化，避免选区比例漂移。
-  if (actual.width !== physicalWidth || actual.height !== physicalHeight) {
-    thumbnail = thumbnail.resize({ width: physicalWidth, height: physicalHeight, quality: 'best' })
   }
   return {
     id: String(display.id),
     width: display.bounds.width,
     height: display.bounds.height,
-    imageDataURL: thumbnail.toDataURL(),
-    scale: displayScale
+    imageDataURL,
+    scale: Math.max(1, Number(display.scaleFactor) || 1)
   }
 }
 
 /**
- * 选区模式：隐藏主窗口、捕获所在显示器并初始化画布与所有交互。
+ * 解析当前覆盖层窗口对应的显示器索引（Rust 以 overlay-<index> 作为窗口 label）。
+ * @returns 显示器索引；无法解析时返回 -1。
+ */
+function resolveOverlayIndex(): number {
+  try {
+    const label = String(
+      (window as any).__TAURI__?.window?.getCurrentWindow?.()?.label || ''
+    )
+    const match = /^overlay-(\d+)$/.exec(label)
+    if (match) return Number(match[1])
+  } catch {
+    /* 忽略 */
+  }
+  const query = new URLSearchParams(location.search).get('displayId')
+  if (query && /^\d+$/.test(query)) return Number(query)
+  return -1
+}
+
+/**
+ * 选区模式：读取预捕获画面并初始化画布与所有交互。
  * 覆盖层窗口与单个显示器等大，坐标均为该显示器本地 DIP 坐标。
  * @returns 无返回值；首帧准备完成后设置 window.__ztScreenshotReady。
  */
 async function setupSelectMode(): Promise<void> {
-  const allDisplays = ztools.getAllDisplays() || []
-  if (allDisplays.length === 0) throw new Error('未检测到可用显示器')
-  // 入口通过 displayId 指定目标显示器；缺失时按鼠标位置/主显示器回退。
-  const displayId = new URLSearchParams(location.search).get('displayId')
-  let display = displayId ? allDisplays.find((d: any) => String(d.id) === displayId) : null
-  if (!display) {
+  if (ztools.ready) {
     try {
-      const cursor = ztools.getCursorScreenPoint()
-      display = cursor ? ztools.getDisplayNearestPoint(cursor) : null
+      await ztools.ready
     } catch {
-      display = null
+      /* 忽略本地存储读取异常 */
     }
   }
-  if (!display) display = ztools.getPrimaryDisplay?.() || allDisplays[0]
+  const allDisplays = (await ztools.getAllDisplays()) || []
+  if (allDisplays.length === 0) throw new Error('未检测到可用显示器')
+  // Rust 以 overlay-<index> 作为窗口 label 指定目标显示器；缺失时回退主显示器。
+  const overlayIndex = resolveOverlayIndex()
+  let display: any =
+    overlayIndex >= 0 && allDisplays[overlayIndex] ? allDisplays[overlayIndex] : null
+  if (!display) display = allDisplays.find((d: any) => d.primary) || allDisplays[0]
   const bounds: Rect = {
     x: display.bounds.x,
     y: display.bounds.y,
@@ -287,22 +283,19 @@ async function setupSelectMode(): Promise<void> {
     height: display.bounds.height
   }
 
-  // 入口脚本已隐藏主窗口并同时开始预捕获，覆盖层直接读取临时截图（与页面加载并行）；
-  // 只有预捕获超时/失败时才回退到覆盖层自行捕获。
-  const imageUrl = new URLSearchParams(location.search).get('imageUrl')
-  let image: HTMLImageElement | null = imageUrl ? await waitForImageFile(imageUrl, 3000) : null
-  if (!image) {
-    const hideMain = (): Promise<void> =>
-      Promise.resolve(ztools.hideMainWindow(false, { immediate: true })).catch(() => undefined)
-    await hideMain()
-    await delay(24)
-    await hideMain()
-    await delay(24)
-    const captured = await captureDisplay(display)
-    // 捕获后再隐藏一次，覆盖插件启动流程在 enter 后重新显示主窗口的时序。
-    await hideMain()
-    image = await loadImage(captured.imageDataURL)
+  // Rust 侧已在覆盖层打开前完成全屏预捕获，直接读取内存中的画面。
+  const log = (message: string): void => {
+    try {
+      ;(window as any).__xsnapLog?.(message)
+    } catch {
+      /* 忽略 */
+    }
   }
+  log(`setup select: display=${display.id} idx=${overlayIndex} displays=${allDisplays.length}`)
+  const captured = await captureDisplay(display)
+  log(`captured data url length=${captured.imageDataURL.length}`)
+  const image = await loadImage(captured.imageDataURL)
+  log(`image loaded ${image.naturalWidth}x${image.naturalHeight}`)
 
   const originX = bounds.x
   const originY = bounds.y
@@ -2269,10 +2262,10 @@ async function setupSelectMode(): Promise<void> {
     }
   }
 
-  /** 结束本次截图：关闭当前覆盖层；入口脚本检测到窗口关闭后统一关闭其余覆盖层并退出插件。 */
+  /** 结束本次截图：通知 Rust 关闭全部覆盖层窗口。 */
   async function finishSession(): Promise<void> {
     try {
-      window.close()
+      await ztools.finishSession()
     } catch {
       /* 忽略关闭异常 */
     }
@@ -2283,7 +2276,7 @@ async function setupSelectMode(): Promise<void> {
     if (!selection) return
     try {
       const dataURL = exportPngDataURL(true)
-      const ok = ztools.copyImage(dataURL)
+      const ok = await ztools.copyImage(dataURL)
       if (!ok) {
         showToast('复制失败')
         return
@@ -2300,10 +2293,10 @@ async function setupSelectMode(): Promise<void> {
     try {
       const dataURL = exportPngDataURL(true)
       const fileName = buildScreenshotFileName()
-      const pictures = ztools.getPath('pictures') || ztools.getPath('home') || ''
+      const pictures = (await ztools.getPath('pictures')) || (await ztools.getPath('home')) || ''
       const separator = ztools.isWindows?.() ? '\\' : '/'
       const defaultPath = pictures ? `${pictures}${separator}${fileName}` : fileName
-      const filePath = ztools.showSaveDialog({
+      const filePath = await ztools.showSaveDialog({
         title: '保存截图',
         defaultPath,
         filters: [{ name: 'PNG 图片', extensions: ['png'] }]
@@ -2569,13 +2562,13 @@ async function setupSelectMode(): Promise<void> {
   ocrCopy.addEventListener('click', async () => {
     const text = ocrText.value
     if (!text) return
-    const ok = ztools.copyText(text)
+    const ok = await ztools.copyText(text)
     showToast(ok ? '文字已复制' : '复制文字失败')
   })
   translateCopy.addEventListener('click', async () => {
     const text = translateText.value
     if (!text) return
-    const ok = ztools.copyText(text)
+    const ok = await ztools.copyText(text)
     showToast(ok ? '译文已复制' : '复制译文失败')
   })
 
@@ -2660,16 +2653,23 @@ async function setupSelectMode(): Promise<void> {
     }
   })
 
-  // 首帧渲染完成后通知插件入口显示覆盖层。
+  // 首帧渲染完成后通知 Rust 显示窗口。
   render()
-  requestAnimationFrame(() => {
-    render()
+  let readySent = false
+  const signalReady = (): void => {
+    if (readySent) return
+    readySent = true
     ;(window as any).__ztScreenshotReady = true
+    if (ztools.signalReady) void ztools.signalReady()
+    log('signal ready sent')
     // 首帧后空闲时预构建智能选区检测器，避免第一次鼠标 hover 时临时计算。
     setTimeout(() => {
       if (!selection && activeTool === null) ensurePanelDetector()
     }, 40)
-  })
+  }
+  requestAnimationFrame(signalReady)
+  // 隐藏窗口在 WebKitGTK 下可能不会触发 requestAnimationFrame，定时器兜底保证就绪信号送达。
+  setTimeout(signalReady, 150)
 }
 
 /**
@@ -2680,6 +2680,11 @@ async function setupSelectMode(): Promise<void> {
 function showFatalError(error: unknown): void {
   console.error('[Screenshot] 初始化失败:', error)
   const message = error instanceof Error ? error.message : String(error)
+  try {
+    ;(window as any).__xsnapLog?.('fatal error: ' + message + '\n' + (error instanceof Error ? error.stack : ''))
+  } catch {
+    /* 忽略 */
+  }
   const hint = el('hint')
   hint.classList.remove('hidden')
   hint.textContent = `${message} · 点击或按 Esc 关闭`
@@ -2690,7 +2695,7 @@ function showFatalError(error: unknown): void {
   el('canvas').classList.add('hidden')
   const close = (): void => {
     try {
-      window.close()
+      void ztools.finishSession()
     } catch {
       /* 忽略关闭异常 */
     }
@@ -2703,6 +2708,7 @@ function showFatalError(error: unknown): void {
   })
   window.addEventListener('pointerdown', close, { once: true })
   ;(window as any).__ztScreenshotReady = true
+  if (ztools.signalReady) void ztools.signalReady()
 }
 
 // 启动覆盖层；入口脚本会等待该标记后显示窗口。

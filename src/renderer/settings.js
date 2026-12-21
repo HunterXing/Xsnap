@@ -356,7 +356,7 @@
     byId('about-version').textContent = 'v' + info.version
     var platformName = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }[info.platform] || info.platform
     byId('env-info').textContent =
-      'Electron ' + info.electron + ' · ' + platformName + ' · ' + info.arch
+      (info.runtime || 'Tauri') + ' · ' + platformName + ' · ' + info.arch
     byId('ocr-engine-label').textContent = 'OCR 引擎：' + (info.ocr && info.ocr.label ? info.ocr.label : '')
 
     byId('open-github').addEventListener('click', function () {
@@ -431,6 +431,13 @@
   // ---------------------------------------------------------------------------
 
   async function init() {
+    if (window.__xsnapDbReady) {
+      try {
+        await window.__xsnapDbReady
+      } catch (error) {
+        /* 忽略本地存储读取异常 */
+      }
+    }
     state.settings = await api.getSettings()
     state.info = await api.getAppInfo()
     state.platform = state.info.platform

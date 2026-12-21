@@ -1,31 +1,56 @@
 /**
- * 贴图窗口脚本：展示覆盖层注入的图片，支持拖动、关闭与 Esc 关闭。
+ * 贴图窗口脚本：展示 Rust 侧注入的图片，支持拖动、关闭与 Esc 关闭。
  */
+;(function () {
+  'use strict'
 
-/**
- * 设置贴图图片与窗口内容尺寸。
- * @param {string} imageDataURL PNG data URL。
- * @param {number} width 期望内容宽度（DIP）。
- * @param {number} height 期望内容高度（DIP）。
- * @returns {void} 无返回值。
- */
-window.__setPinImage = function setPinImage(imageDataURL, width, height) {
-  const img = document.getElementById('pin-img')
-  if (!img) return
-  img.src = imageDataURL
-  img.style.width = `${Math.max(1, width)}px`
-  img.style.height = `${Math.max(1, height)}px`
-  document.body.style.width = `${Math.max(1, width)}px`
-  document.body.style.height = `${Math.max(1, height)}px`
-}
-
-document.getElementById('pin-close').addEventListener('click', () => {
-  window.close()
-})
-
-window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    window.close()
+  var tauri = window.__TAURI__
+  var invoke = function (cmd, args) {
+    return tauri.core.invoke(cmd, args || {})
   }
-})
+  var currentWindow = tauri.window.getCurrentWindow()
+
+  var img = document.getElementById('pin-img')
+  var view = document.getElementById('pin-view')
+  var closeBtn = document.getElementById('pin-close')
+
+  /** 从 Rust 侧读取本贴图窗口的图片数据。 */
+  invoke('pin_get_image')
+    .then(function (dataURL) {
+      if (img && dataURL) {
+        img.src = dataURL
+      }
+    })
+    .catch(function (error) {
+      console.warn('[xsnap] 读取贴图图片失败:', error)
+    })
+
+  /** 拖动窗口。 */
+  view.addEventListener('mousedown', function (event) {
+    if (event.button !== 0) return
+    if (closeBtn && (event.target === closeBtn || closeBtn.contains(event.target))) return
+    event.preventDefault()
+    currentWindow.startDragging().catch(function () {
+      /* 忽略拖动异常 */
+    })
+  })
+
+  /** 关闭贴图窗口。 */
+  function closePin() {
+    currentWindow.close().catch(function () {
+      /* 忽略关闭异常 */
+    })
+  }
+
+  closeBtn.addEventListener('click', function (event) {
+    event.stopPropagation()
+    closePin()
+  })
+
+  window.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closePin()
+    }
+  })
+})()
