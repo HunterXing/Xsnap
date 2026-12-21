@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xsnap 设置</title>
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="../../resources/icon.png" alt="" />
+          <div class="brand-text">
+            <strong>Xsnap</strong>
+            <span>截图工具</span>
+          </div>
+        </div>
+
+        <nav class="nav">
+          <button class="nav-item active" data-tab="general">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.09-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.09 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+            <span>通用</span>
+          </button>
+          <button class="nav-item" data-tab="translate">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h9M8.5 3v2M6.5 5c.6 3 2.6 5.4 5.5 7M11 5c-.5 2.6-2.1 5-4.5 7"/><path d="M13 19l3.5-8 3.5 8M14.2 16.4h4.6"/></svg>
+            <span>翻译</span>
+          </button>
+          <button class="nav-item" data-tab="about">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.4"/></svg>
+            <span>关于</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <span id="version-badge">v1.0.0</span>
+        </div>
+      </aside>
+
+      <main class="content">
+        <!-- ============ 通用 ============ -->
+        <section class="panel active" data-panel="general">
+          <header class="panel-head">
+            <h2>通用</h2>
+            <p>快捷键、开机自启与保存位置</p>
+          </header>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">截图快捷键</div>
+                <div class="row-desc">点击输入框后按下组合键；在任意程序中按下都可触发截图</div>
+              </div>
+              <div class="row-control shortcut-wrap">
+                <input
+                  id="shortcut-input"
+                  class="shortcut-input"
+                  type="text"
+                  readonly
+                  placeholder="点击后按下组合键"
+                  spellcheck="false"
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">开机自启</div>
+                <div class="row-desc">登录系统后在后台静默启动 Xsnap</div>
+              </div>
+              <div class="row-control">
+                <label class="switch">
+                  <input id="autostart-toggle" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">默认保存目录</div>
+                <div class="row-desc">按「保存」时的初始位置；留空使用系统图片目录</div>
+              </div>
+              <div class="row-control">
+                <button id="choose-dir" class="btn">选择…</button>
+                <button id="reset-dir" class="btn ghost">默认</button>
+              </div>
+            </div>
+            <div class="dir-path" id="save-dir-label">（系统图片目录）</div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">OCR 语言</div>
+                <div class="row-desc">文字提取与翻译时使用的识别语言</div>
+              </div>
+              <div class="row-control">
+                <select id="ocr-lang" class="select">
+                  <option value="">自动（中英双语）</option>
+                  <option value="chi_sim+eng">中文 + 英文</option>
+                  <option value="chi_sim">中文</option>
+                  <option value="eng">英文</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">自动检查更新</div>
+                <div class="row-desc">启动后在后台检查 GitHub Releases 上的新版本</div>
+              </div>
+              <div class="row-control">
+                <label class="switch">
+                  <input id="autoupdate-toggle" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="ocr-engine" id="ocr-engine-label"></div>
+          </div>
+        </section>
+
+        <!-- ============ 翻译 ============ -->
+        <section class="panel" data-panel="translate">
+          <header class="panel-head">
+            <h2>翻译</h2>
+            <p>截图工具栏「翻译」使用的翻译源与规则</p>
+          </header>
+
+          <form id="save-form" autocomplete="off">
+            <div class="card">
+              <div class="row">
+                <div class="row-info">
+                  <div class="row-title">翻译源</div>
+                  <div class="row-desc">必应免费翻译开箱即用；有道智云为官方 API，需自行申请密钥</div>
+                </div>
+                <div class="row-control">
+                  <select id="provider" class="select"></select>
+                </div>
+              </div>
+
+              <div id="youdao-fields" class="youdao-fields hidden">
+                <div class="field">
+                  <label for="youdao-app-key">有道 AppKey</label>
+                  <input id="youdao-app-key" type="text" spellcheck="false" placeholder="有道智云应用的 AppKey" />
+                </div>
+                <div class="field">
+                  <label for="youdao-app-secret">有道 AppSecret</label>
+                  <input id="youdao-app-secret" type="password" spellcheck="false" placeholder="有道智云应用的 AppSecret" />
+                </div>
+                <p class="hint">在 openapi.youdao.com 创建「文本翻译」应用后填写；密钥只保存在本机设置中，仅用于请求有道翻译接口。</p>
+              </div>
+
+              <div class="row">
+                <div class="row-info">
+                  <div class="row-title">翻译规则</div>
+                  <div class="row-desc">决定何时翻译、翻译成什么语言</div>
+                </div>
+                <div class="row-control">
+                  <select id="rule" class="select"></select>
+                </div>
+              </div>
+
+              <div class="actions">
+                <button id="save" type="submit" class="btn primary">保存翻译设置</button>
+                <button id="reset" type="button" class="btn ghost">恢复默认</button>
+                <span id="save-status" class="status"></span>
+              </div>
+            </div>
+          </form>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">测试翻译</div>
+                <div class="row-desc">用当前表单内容试译一段文本（无需先保存）</div>
+              </div>
+            </div>
+            <textarea id="test-input" class="textarea" spellcheck="false" placeholder="输入要翻译的文字…">Hello, world! 你好，世界！</textarea>
+            <div class="actions">
+              <button id="test-btn" type="button" class="btn">测试翻译</button>
+              <span id="test-status" class="status"></span>
+            </div>
+            <textarea id="test-output" class="textarea" spellcheck="false" readonly placeholder="测试结果将显示在这里…"></textarea>
+            <div id="test-route" class="route"></div>
+          </div>
+        </section>
+
+        <!-- ============ 关于 ============ -->
+        <section class="panel" data-panel="about">
+          <header class="panel-head">
+            <h2>关于</h2>
+            <p>版本、更新与开源信息</p>
+          </header>
+
+          <div class="about-hero">
+            <img class="about-logo" src="../../resources/icon.png" alt="" />
+            <div class="about-hero-text">
+              <h1>Xsnap</h1>
+              <p id="about-version">v1.0.0</p>
+              <p class="about-desc">轻巧的跨平台截图工具：框选、标注、OCR 文字提取、快捷翻译与贴图</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">版本更新</div>
+                <div class="row-desc" id="update-status">点击「检查更新」从 GitHub Releases 获取最新版本</div>
+              </div>
+              <div class="row-control">
+                <button id="check-update" class="btn primary">检查更新</button>
+              </div>
+            </div>
+            <div id="update-progress" class="progress hidden">
+              <div class="progress-bar" id="update-progress-bar"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">开源与反馈</div>
+                <div class="row-desc">Xsnap 以 MIT 协议开源，欢迎提 Issue 与 PR</div>
+              </div>
+              <div class="row-control">
+                <button id="open-github" class="btn">GitHub 仓库</button>
+                <button id="open-issue" class="btn ghost">问题反馈</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-title">支持作者</div>
+                <div class="row-desc">如果 Xsnap 帮到了你，可以请作者喝杯咖啡</div>
+              </div>
+              <div class="row-control">
+                <button id="open-donate" class="btn donate-btn">♥ 赞赏</button>
+              </div>
+            </div>
+            <div class="env-info" id="env-info"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="translate-core.js"></script>
+    <script src="settings.js"></script>
+  </body>
+</html>

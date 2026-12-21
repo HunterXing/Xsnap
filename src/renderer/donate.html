@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>赞赏 Xsnap</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0f16;
+        color: #e9edf6;
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background:
+          radial-gradient(720px 420px at 85% -12%, rgba(91, 140, 255, 0.14), transparent 62%),
+          radial-gradient(620px 400px at 6% 112%, rgba(255, 122, 150, 0.1), transparent 60%),
+          #0b0f16;
+        user-select: none;
+      }
+      .sheet {
+        width: 100%;
+        max-width: 508px;
+        padding: 26px 26px 22px;
+        text-align: center;
+      }
+      .heart {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        border-radius: 14px;
+        background: rgba(255, 122, 150, 0.12);
+        color: #ff8fa6;
+        font-size: 20px;
+        margin-bottom: 10px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 20px;
+        letter-spacing: 0.3px;
+      }
+      .sub {
+        margin: 0 auto 22px;
+        max-width: 390px;
+        font-size: 12.5px;
+        line-height: 1.7;
+        color: #8b95a9;
+      }
+      .qr-grid {
+        display: flex;
+        gap: 16px;
+        justify-content: center;
+      }
+      .qr-card {
+        flex: 1;
+        max-width: 218px;
+        padding: 14px 14px 13px;
+        border-radius: 16px;
+        background: #151c29;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+      }
+      .qr-frame {
+        border-radius: 12px;
+        overflow: hidden;
+        background: #fff;
+        padding: 8px;
+        line-height: 0;
+      }
+      .qr-frame img {
+        width: 100%;
+        aspect-ratio: 1 / 1;
+        object-fit: contain;
+        display: block;
+        border-radius: 6px;
+      }
+      .qr-name {
+        margin-top: 11px;
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .dot.alipay {
+        background: #1677ff;
+      }
+      .dot.wechat {
+        background: #07c160;
+      }
+      .foot {
+        margin-top: 20px;
+        font-size: 11.5px;
+        color: #6c7689;
+      }
+      .hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sheet">
+      <div class="heart">♥</div>
+      <h1>感谢你的支持</h1>
+      <p class="sub">
+        Xsnap 是一款开源免费的截图工具。如果它帮你节省了时间，欢迎扫码请作者喝杯咖啡——完全自愿，不提供也不影响任何功能。
+      </p>
+
+      <div class="qr-grid">
+        <div class="qr-card">
+          <div class="qr-frame">
+            <img id="qr-alipay" src="../../resources/donate/alipay.png" alt="支付宝收款码" />
+          </div>
+          <div class="qr-name"><span class="dot alipay"></span>支付宝</div>
+        </div>
+        <div class="qr-card">
+          <div class="qr-frame">
+            <img id="qr-wechat" src="../../resources/donate/wechat.png" alt="微信收款码" />
+          </div>
+          <div class="qr-name"><span class="dot wechat"></span>微信支付</div>
+        </div>
+      </div>
+
+      <div class="foot">小小心意，万分感谢 · Xsnap</div>
+    </div>
+  </body>
+</html>

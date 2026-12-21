@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+*.log
+.DS_Store
+test-results/
+src/renderer/overlay.js
+
+target/
+_electron_draft/
+PLAN.md

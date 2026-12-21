@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xsnap</title>
+    <link rel="stylesheet" href="overlay.css" />
+  </head>
+  <body>
+    <div id="root">
+      <canvas id="canvas"></canvas>
+
+      <div id="hint" class="hidden">移动鼠标自动识别窗口/弹窗并框选；或拖动自由框选 · Esc 取消</div>
+
+      <div id="size-badge" class="hidden">
+        <button id="lock-btn" class="lock-btn" title="锁定宽高比">
+          <svg
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="5" y="10" width="14" height="10" rx="2" />
+            <path id="lock-shackle" d="M8 10V7a4 4 0 0 1 8 0v3" />
+          </svg>
+        </button>
+        <span id="size-text">0 × 0</span>
+      </div>
+
+      <div id="toolbar" class="hidden">
+        <button class="tool-btn" data-tool="rect" title="矩形 (R)">
+          <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2" /></svg>
+        </button>
+        <button class="tool-btn" data-tool="ellipse" title="椭圆 (O)">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /></svg>
+        </button>
+        <button class="tool-btn" data-tool="line" title="直线 (L)">
+          <svg viewBox="0 0 24 24"><path d="M5 19L19 5" /></svg>
+        </button>
+        <button class="tool-btn" data-tool="arrow" title="箭头 (A)">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 19L19 5" />
+            <path d="M12 5h7v7" />
+          </svg>
+        </button>
+        <button class="tool-btn" data-tool="pen" title="画笔 (P)">
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M4 20l3.6-.8L19 7.8a1.8 1.8 0 0 0 0-2.6l-.9-.9a1.8 1.8 0 0 0-2.6 0L4.8 16.4 4 20z"
+            />
+          </svg>
+        </button>
+        <button class="tool-btn" data-tool="mosaic" title="马赛克 (M)">
+          <svg viewBox="0 0 24 24">
+            <rect x="4" y="4" width="5" height="5" />
+            <rect x="9.5" y="4" width="5" height="5" />
+            <rect x="15" y="4" width="5" height="5" />
+            <rect x="4" y="9.5" width="5" height="5" />
+            <rect x="9.5" y="9.5" width="5" height="5" />
+            <rect x="15" y="9.5" width="5" height="5" />
+            <rect x="4" y="15" width="5" height="5" />
+            <rect x="9.5" y="15" width="5" height="5" />
+            <rect x="15" y="15" width="5" height="5" />
+          </svg>
+        </button>
+        <button class="tool-btn" data-tool="text" title="文字 (T) · 点击添加，双击已有文字编辑">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 19L12 5l7 14" />
+            <path d="M8 14h8" />
+          </svg>
+        </button>
+        <button class="tool-btn" data-tool="number" title="序号 (N)">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="8" />
+            <path d="M10 9l2-1v8" />
+          </svg>
+        </button>
+
+        <span class="tb-divider"></span>
+
+        <button id="btn-undo" class="tool-btn" title="撤销 (Ctrl+Z)" disabled>
+          <svg viewBox="0 0 24 24">
+            <path d="M9 7L4 12l5 5" />
+            <path d="M4 12h9a6 6 0 0 1 6 6" />
+          </svg>
+        </button>
+        <button id="btn-redo" class="tool-btn" title="重做 (Ctrl+Shift+Z)" disabled>
+          <svg viewBox="0 0 24 24">
+            <path d="M15 7l5 5-5 5" />
+            <path d="M20 12h-9a6 6 0 0 0-6 6" />
+          </svg>
+        </button>
+
+        <span class="tb-divider"></span>
+
+        <button id="btn-close" class="tool-btn danger" title="取消 (Esc)">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+        <button id="btn-save" class="tool-btn" title="保存为 PNG">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 4h11l3 3v13H5z" />
+            <path d="M8 4v5h7V4" />
+            <path d="M8 20v-6h8v6" />
+          </svg>
+        </button>
+        <button id="btn-copy" class="tool-btn" title="复制并完成 (Enter)">
+          <svg viewBox="0 0 24 24">
+            <rect x="8" y="8" width="12" height="12" rx="2" />
+            <path d="M6 16H4V4h12v2" />
+          </svg>
+        </button>
+        <button id="btn-pin" class="tool-btn" title="贴图">
+          <svg viewBox="0 0 24 24">
+            <path d="M9 4h6l-1 6 3 3H7l3-3-1-6z" />
+            <path d="M12 13v7" />
+          </svg>
+        </button>
+        <button id="btn-ocr" class="tool-btn ocr-btn" title="文字提取 (OCR)">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 8V5h3M19 8V5h-3M5 16v3h3M19 16v3h-3" />
+            <path d="M8 10h8M8 14h5" />
+          </svg>
+          <span>文字提取</span>
+        </button>
+        <button id="btn-translate" class="tool-btn ocr-btn translate-btn" title="文字提取并翻译（可在「截图设置」配置翻译源/规则）">
+          <svg viewBox="0 0 24 24">
+            <path d="M4 6h9M8.5 4v2M6 6c.8 3 2.8 5.4 5.5 6.8M11 6c-.8 3-2.8 5.4-5.5 6.8" />
+            <path d="M14 19l3.5-8 3.5 8M15.2 16.5h4.6" />
+          </svg>
+          <span>翻译</span>
+        </button>
+      </div>
+
+      <div id="palette" class="hidden">
+        <div id="color-row" class="palette-row">
+          <span class="palette-label">颜色</span>
+          <button class="color-dot" data-color="#ff453a" style="--c: #ff453a" title="红色"></button>
+          <button class="color-dot" data-color="#ffd60a" style="--c: #ffd60a" title="黄色"></button>
+          <button class="color-dot" data-color="#30d158" style="--c: #30d158" title="绿色"></button>
+          <button class="color-dot" data-color="#0a84ff" style="--c: #0a84ff" title="蓝色"></button>
+          <button class="color-dot" data-color="#ffffff" style="--c: #ffffff" title="白色"></button>
+          <button class="color-dot" data-color="#111111" style="--c: #111111" title="黑色"></button>
+        </div>
+        <div id="width-row" class="palette-row">
+          <span class="palette-label">粗细</span>
+          <button class="width-btn" data-width="2" title="细">细</button>
+          <button class="width-btn" data-width="4" title="中">中</button>
+          <button class="width-btn" data-width="6" title="粗">粗</button>
+        </div>
+        <div id="font-row" class="palette-row hidden">
+          <span class="palette-label">字号</span>
+          <button
+            id="font-dec"
+            class="width-btn font-step-btn"
+            title="减小字号 (-)"
+            aria-label="减小字号"
+          >
+            A−
+          </button>
+          <span id="font-size-value" class="font-size-value">16</span>
+          <button
+            id="font-inc"
+            class="width-btn font-step-btn"
+            title="增大字号 (+)"
+            aria-label="增大字号"
+          >
+            A+
+          </button>
+          <span class="palette-tip">双击编辑 · 拖动移动</span>
+        </div>
+      </div>
+
+      <div id="ocr-panel" class="hidden">
+        <div class="ocr-head">
+          <span class="ocr-title">文字提取</span>
+          <button id="ocr-close" class="ocr-close" title="关闭">×</button>
+        </div>
+        <textarea id="ocr-text" spellcheck="false" placeholder="识别结果将显示在这里…"></textarea>
+        <div class="ocr-actions">
+          <span id="ocr-status" class="ocr-status"></span>
+          <button id="ocr-copy" class="ocr-action-btn primary">复制全部</button>
+        </div>
+      </div>
+
+      <div id="translate-panel" class="hidden">
+        <div class="ocr-head">
+          <span class="ocr-title">翻译 <span id="translate-route" class="translate-route"></span></span>
+          <button id="translate-close" class="ocr-close" title="关闭">×</button>
+        </div>
+        <div id="translate-source" class="translate-source"></div>
+        <textarea id="translate-text" spellcheck="false" placeholder="译文将显示在这里…"></textarea>
+        <div class="ocr-actions">
+          <span id="translate-status" class="ocr-status"></span>
+          <button id="translate-copy" class="ocr-action-btn primary">复制译文</button>
+        </div>
+      </div>
+
+      <input
+        id="text-input"
+        class="text-input hidden"
+        type="text"
+        spellcheck="false"
+        autocomplete="off"
+        placeholder="输入文字…"
+      />
+      <div id="toast" class="hidden"></div>
+    </div>
+    <script src="translate-core.js"></script>
+    <script src="panel-detector.js"></script>
+    <script src="overlay.js"></script>
+  </body>
+</html>
