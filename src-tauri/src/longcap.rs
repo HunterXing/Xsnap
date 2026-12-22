@@ -371,9 +371,11 @@ pub fn longcap_start(app: AppHandle, bounds: crate::Bounds) -> Result<(), String
             Ok(res) => {
                 *app4.state::<crate::AppState>().longcap_result.lock().unwrap() = Some(res);
                 show_longcap_result(&app4);
+                crate::overlay::restore_main_windows(&app4);
             }
             Err(err) => {
                 let message = err.clone();
+                crate::overlay::restore_main_windows(&app4);
                 tauri::async_runtime::spawn(async move {
                     use tauri_plugin_dialog::DialogExt;
                     let app5 = app4.clone();

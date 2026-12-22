@@ -197,9 +197,19 @@ pub fn start_capture(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         finish_session_inner(&app);
-        for label in ["settings", "donate"] {
-            if let Some(window) = app.get_webview_window(label) {
-                let _ = window.hide();
+        if let Some(state) = app.try_state::<AppState>() {
+            state.hidden_main_windows.lock().unwrap().clear();
+            for label in ["settings", "donate"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    if window.is_visible().unwrap_or(false) {
+                        state
+                            .hidden_main_windows
+                            .lock()
+                            .unwrap()
+                            .push(label.to_string());
+                    }
+                    let _ = window.hide();
+                }
             }
         }
         // 等待窗口管理器真正隐藏自身窗口，避免把设置/赞赏窗口截进画面。
@@ -282,9 +292,26 @@ pub fn overlay_ready(app: AppHandle, window: tauri::WebviewWindow) -> Result<(),
     Ok(())
 }
 
+/// 恢复在截图开始时被隐藏的主窗口（设置 / 赞赏）。
+pub fn restore_main_windows(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let labels: Vec<String> = {
+        let mut guard = state.hidden_main_windows.lock().unwrap();
+        guard.drain(..).collect()
+    };
+    for label in labels {
+        match label.as_str() {
+            "settings" => crate::windows::show_settings(app),
+            "donate" => crate::windows::show_donate(app),
+            _ => {}
+        }
+    }
+}
+
 #[tauri::command]
 pub fn finish_session(app: AppHandle) {
     finish_session_inner(&app);
+    restore_main_windows(&app);
 }
 
 #[tauri::command]

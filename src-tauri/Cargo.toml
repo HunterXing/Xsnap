@@ -1,6 +1,6 @@
 [package]
 name = "xsnap"
-version = "1.2.0"
+version = "1.2.1"
 description = "Xsnap — 跨平台截图工具：框选、标注、OCR 文字提取、翻译与贴图"
 authors = ["HunterXing"]
 edition = "2021"

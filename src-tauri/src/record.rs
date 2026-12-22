@@ -279,6 +279,7 @@ pub fn record_start(app: AppHandle, bounds: crate::Bounds) -> Result<(), String>
         };
         state.bar.lock().unwrap().done = Some(payload.clone());
         let _ = app2.emit("xsnap:capture-bar-done", payload);
+        crate::overlay::restore_main_windows(&app2);
     });
     Ok(())
 }

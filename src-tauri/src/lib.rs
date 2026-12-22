@@ -63,6 +63,8 @@ pub struct AppState {
     pub longcap_result: Mutex<Option<longcap::LongcapResult>>,
     /// 进行中的录屏任务。
     pub recording: Mutex<Option<record::RecordingHandle>>,
+    /// 截图开始时被隐藏的主窗口 label（截图结束后恢复显示）。
+    pub hidden_main_windows: Mutex<Vec<String>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -132,8 +134,15 @@ fn settings_set(app: AppHandle, state: State<AppState>, patch: Value) -> Value {
         }
     }
     let mut shortcut_ok = true;
+    let previous_shortcut = guard.shortcut.clone();
     if let Some(shortcut) = new_shortcut {
         shortcut_ok = apply_shortcut(&app, &shortcut);
+        if !shortcut_ok {
+            // 注册失败（被其他程序占用或组合键非法）：回滚到旧快捷键并重新注册，
+            // 否则 apply_shortcut 已 unregister_all，旧快捷键也一并丢失。
+            next.shortcut = previous_shortcut.clone();
+            let _ = apply_shortcut(&app, &previous_shortcut);
+        }
     }
     if let Some(enabled) = autostart_change {
         let manager = app.autolaunch();
@@ -581,6 +590,7 @@ pub fn run() {
                 longcap_running: Mutex::new(None),
                 longcap_result: Mutex::new(None),
                 recording: Mutex::new(None),
+                hidden_main_windows: Mutex::new(Vec::new()),
             };
             app.manage(state);
 
