@@ -218,6 +218,7 @@
   .c-b { grid-column: span 5; }
   .c-c, .c-d, .c-e { grid-column: span 4; }
   .c-f { grid-column: span 12; }
+  .c-g, .c-h { grid-column: span 6; }
   .tools-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
   .tchip {
     display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px 5px 8px; border-radius: 999px;
@@ -239,10 +240,10 @@
   .new-tag { display: inline-block; margin-right: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; background: var(--grad); }
   @media (max-width: 960px) {
     .c-a, .c-b { grid-column: span 12; }
-    .c-c, .c-d, .c-e { grid-column: span 6; }
+    .c-c, .c-d, .c-e, .c-g, .c-h { grid-column: span 6; }
   }
   @media (max-width: 640px) {
-    .c-c, .c-d, .c-e { grid-column: span 12; }
+    .c-c, .c-d, .c-e, .c-g, .c-h { grid-column: span 12; }
   }
 
   /* 截图展示 */
@@ -503,6 +504,16 @@
           <h3>贴图置顶</h3>
           <p>把选区钉在桌面最上层，像便利贴一样对照参考；可拖动、滚轮缩放（25%–400%）、Ctrl+C 复制，按 Esc 键即可关闭。</p>
         </div>
+        <div class="card c-g reveal">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12v9H6z" /><path d="M12 10v9" /><path d="M8.8 15.8L12 19l3.2-3.2" /></svg></div>
+          <h3>滚动长截图</h3>
+          <p>框选可滚动的页面或列表，Xsnap 自动向下滚动并逐帧按重叠区域拼接成一张长图；到底自动停止，也可以随时点「停止」保留已拼接部分，完成后一键复制或保存 PNG。</p>
+        </div>
+        <div class="card c-h reveal">
+          <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="3" /></svg></div>
+          <h3>区域录屏</h3>
+          <p>框选任意区域即刻开录：悬浮控制条显示计时，随时停止并自动保存。本机有 ffmpeg 时输出 MP4（H.264），没有则自动退化为 GIF，零额外依赖也能用。</p>
+        </div>
         <div class="card c-f reveal">
           <div class="c-f-left">
             <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /><path d="M9 10l2 2 4-4" /></svg></div>
@@ -516,7 +527,8 @@
               <span class="os-chip">Linux x64</span>
               <span class="os-chip">arm64 筹备中</span>
             </div>
-            <div class="new-list"><span class="new-tag">v1.1.0 新增</span>工具快捷键 R/O/L/A/P/M/T/N · 1–6 选色 · Delete 删除选中标注 · Shift 约束 · 贴图滚轮缩放与复制</div>
+            <div class="new-list"><span class="new-tag">v1.2.0 新增</span>滚动长截图（自动滚动拼接）· 区域录屏（MP4 / GIF）· 快捷键 C / V</div>
+            <div class="new-list"><span class="new-tag">v1.1.0</span>工具快捷键 · 1–6 选色 · Delete 删除选中标注 · Shift 约束 · 贴图滚轮缩放与复制</div>
           </div>
         </div>
       </div>
