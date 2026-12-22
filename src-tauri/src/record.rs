@@ -2,9 +2,11 @@
 //! 没有可用 ffmpeg 时退化为 GIF。
 
 use crate::overlay::{collect_displays, finish_session_inner};
-use crate::windows::{show_capture_bar, BarState};
+use crate::windows::{
+    monitor_for_display, resolve_display_index, show_capture_bar, BarState, DisplayHint,
+};
 use image::{imageops, RgbaImage};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -14,6 +16,32 @@ use xcap::Monitor;
 
 /// 录制帧间隔（约 12 fps）。
 const FRAME_INTERVAL: Duration = Duration::from_millis(83);
+
+/// 启动外部工具；Windows 上禁止分配控制台窗口，避免 GUI 程序闪黑窗并抢夺焦点。
+fn tool_command(program: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
+}
+
+/// 截取 ffmpeg stderr 的前 400 字符用于错误提示。
+fn ffmpeg_detail(stderr_text: &str) -> String {
+    let trimmed = stderr_text.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("：{}", trimmed.chars().take(400).collect::<String>())
+    }
+}
 
 /// 正在进行的录制句柄。
 pub struct RecordingHandle {
@@ -55,7 +83,7 @@ fn ffmpeg_h264_available() -> bool {
     static CACHE: OnceLock<bool> = OnceLock::new();
     *CACHE.get_or_init(|| {
         let program = std::env::var("XSNAP_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_string());
-        match Command::new(program)
+        match tool_command(&program)
             .args(["-hide_banner", "-encoders"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -72,25 +100,16 @@ fn run_recording(
     app: &AppHandle,
     bounds: crate::Bounds,
     stop: Arc<AtomicBool>,
+    hint: DisplayHint,
 ) -> Result<String, String> {
     let displays = collect_displays();
     if displays.is_empty() {
         return Err("未检测到可用显示器".into());
     }
-    let cx = bounds.x + bounds.width as i32 / 2;
-    let cy = bounds.y + bounds.height as i32 / 2;
-    let idx = displays
-        .iter()
-        .position(|d| {
-            cx >= d.x
-                && cx < d.x + d.width as i32
-                && cy >= d.y
-                && cy < d.y + d.height as i32
-        })
-        .unwrap_or(0);
+    let idx = resolve_display_index(&displays, &bounds, &hint);
     let display = displays[idx].clone();
     let monitors = Monitor::all().map_err(|err| format!("枚举显示器失败: {err}"))?;
-    let monitor = monitors.get(idx).ok_or("显示器索引越界")?;
+    let monitor = monitor_for_display(&monitors, &display, idx).ok_or("显示器索引越界")?;
 
     let first = capture_crop(monitor, &display, &bounds)?;
     // H.264 yuv420p 需要偶数宽高。
@@ -104,7 +123,7 @@ fn run_recording(
     if ffmpeg_h264_available() {
         let path = dir.join(format!("Xsnap-Record-{ts}.mp4"));
         let program = std::env::var("XSNAP_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_string());
-        let mut child = Command::new(program)
+        let mut child = tool_command(&program)
             .args([
                 "-y",
                 "-loglevel",
@@ -134,10 +153,30 @@ fn run_recording(
             .arg(path.to_string_lossy().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|err| format!("启动 ffmpeg 失败: {err}"))?;
         let mut stdin = child.stdin.take().ok_or("无法写入 ffmpeg 标准输入")?;
+        // 后台线程持续读取 stderr：既避免管道写满阻塞 ffmpeg，也用于失败时报错。
+        let stderr_pipe = child.stderr.take();
+        let stderr_reader = std::thread::spawn(move || -> String {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if buf.len() < 16 * 1024 {
+                                let take = n.min(16 * 1024 - buf.len());
+                                buf.extend_from_slice(&chunk[..take]);
+                            }
+                        }
+                    }
+                }
+            }
+            String::from_utf8_lossy(&buf).trim().to_string()
+        });
 
         // 先写首帧（已捕获）。
         {
@@ -156,6 +195,8 @@ fn run_recording(
                 Ok(frame) => fit_dims(&frame, w, h),
                 Err(err) => {
                     eprintln!("[xsnap] 录制抓帧失败: {err}");
+                    // 抓屏持续失败时避免空转占满 CPU。
+                    std::thread::sleep(FRAME_INTERVAL);
                     continue;
                 }
             };
@@ -170,11 +211,13 @@ fn run_recording(
         }
         drop(stdin);
         let status = child.wait().map_err(|err| err.to_string())?;
+        let stderr_text = stderr_reader.join().unwrap_or_default();
+        let detail = ffmpeg_detail(&stderr_text);
         if let Some(err) = write_err {
-            return Err(err);
+            return Err(format!("{err}{detail}"));
         }
         if !status.success() {
-            return Err(format!("ffmpeg 退出异常（{:?}）", status.code()));
+            return Err(format!("ffmpeg 退出异常（{:?}）{detail}", status.code()));
         }
         Ok(path.to_string_lossy().to_string())
     } else {
@@ -207,6 +250,7 @@ fn run_recording(
                 Ok(frame) => fit_dims(&frame, w, h),
                 Err(err) => {
                     eprintln!("[xsnap] 录制抓帧失败: {err}");
+                    std::thread::sleep(FRAME_INTERVAL);
                     continue;
                 }
             };
@@ -224,7 +268,12 @@ fn run_recording(
 
 /// 启动区域录屏（由覆盖层在选区确定后调用）。
 #[tauri::command]
-pub fn record_start(app: AppHandle, bounds: crate::Bounds) -> Result<(), String> {
+pub fn record_start(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    bounds: crate::Bounds,
+) -> Result<(), String> {
+    let hint = DisplayHint::from_window(&app, &window);
     let state = app.state::<crate::AppState>();
     {
         let mut guard = state.recording.lock().unwrap();
@@ -259,11 +308,11 @@ pub fn record_start(app: AppHandle, bounds: crate::Bounds) -> Result<(), String>
             std::thread::sleep(Duration::from_millis(320));
         })
         .await;
-        let _ = show_capture_bar(&app2, &bounds, 300.0);
+        let _ = show_capture_bar(&app2, &bounds, 300.0, &hint);
 
         let app3 = app2.clone();
         let result = match tauri::async_runtime::spawn_blocking(move || {
-            run_recording(&app3, bounds, stop)
+            run_recording(&app3, bounds, stop, hint)
         })
         .await
         {

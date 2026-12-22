@@ -46,6 +46,7 @@
       return {
         ok: res.status >= 200 && res.status < 300,
         status: res.status,
+        url: typeof res.url === 'string' ? res.url : '',
         text: function () {
           return Promise.resolve(res.body || '')
         },
@@ -106,6 +107,13 @@
     /** 覆盖层首帧就绪，通知 Rust 显示窗口。 */
     signalReady: function () {
       return invoke('overlay_ready')
+    },
+
+    /** 覆盖层页面心跳：页面卡死时 Rust 侧借此判断并兜底响应 Esc。 */
+    heartbeat: function () {
+      return invoke('overlay_heartbeat').catch(function () {
+        return false
+      })
     },
 
     /** 调试日志（写入 Rust 标准错误）。 */

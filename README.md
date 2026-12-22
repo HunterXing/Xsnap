@@ -11,11 +11,11 @@
 - **区域截图**：默认快捷键 `Ctrl/Cmd + Shift + X`（设置页可自定义：点击快捷键框后直接按下新组合键，注册失败会自动回滚旧键），支持多显示器、HiDPI。
 - **智能选区**：鼠标悬停自动识别窗口 / 弹窗 / 控件边界，`Tab` 切换候选，拖动自由框选。
 - **标注工具**：矩形、椭圆、直线、箭头、画笔、马赛克、文字、序号；支持撤销 / 重做、颜色与粗细、文字字号。快捷键 `R/O/L/A/P/M/T/N` 切换工具、`1–6` 选色、`Delete` 删除选中标注；按住 `Shift` 约束正方形 / 正圆，直线与箭头吸附 45°。
-- **操作快捷键**：`Enter` 或 `Ctrl/Cmd+C` 复制，`Ctrl/Cmd+S` 保存。
+- **操作快捷键**：`Enter` 或 `Ctrl/Cmd+C` 复制，`Ctrl/Cmd+S` 保存；`Esc` 或右键取消本次截图（即使焦点在 OCR / 翻译结果文本框中也生效，中文输入法组合期间除外）。
 - **滚动长截图**：选区工具栏「长截图」(C) —— 自动向下滚动并逐帧拼接成长图，到底自动停止；可手动停止，完成后可复制或保存 PNG。
 - **区域录屏**：选区工具栏「录屏」(V) —— 框选区域开始录制，悬浮控制条计时并可随时停止；有 ffmpeg 时输出 MP4（H.264），没有则退化为 GIF。
-- **OCR 文字提取**：macOS 使用系统 Vision 框架（离线、无需安装），Linux / Windows 使用 tesseract。
-- **快捷翻译**：选区 OCR 后按规则翻译（必应免费源开箱即用；支持有道智云 AppKey/AppSecret）。
+- **OCR 文字提取**：macOS 使用系统 Vision 框架，Windows 优先使用系统内置 OCR（Windows.Media.Ocr，离线、通常无需安装），Linux 使用 tesseract；Windows 缺少对应 OCR 语言包时会回退 tesseract 并给出明确提示；自动模式会兼顾中英文引擎，避免英文系统下漏识中文。
+- **快捷翻译**：选区 OCR 后按规则翻译（必应免费源开箱即用；支持有道智云 AppKey/AppSecret）；同一选区重复翻译会复用已识别的文字。
 - **贴图置顶**：把选区钉在桌面最上层，可拖动、滚轮缩放（25%–400%）、`Ctrl/Cmd+C` 复制，按 `Esc` 关闭。
 - **复制 / 保存**：复制到剪贴板或保存为 PNG（可配置默认保存目录）。
 - **设置页**：快捷键（可自定义）、开机自启、保存目录、OCR 语言、翻译源与规则、自动更新。
@@ -37,6 +37,8 @@
 > **macOS 首次打开提示「无法打开 / 无法验证开发者」**：Xsnap 未做 Apple 开发者公证，下载的 App 会带上系统隔离属性（quarantine），Gatekeeper 会直接拦截。右键点 App → 打开；若仍被拦，在终端执行 `xattr -dr com.apple.quarantine /Applications/Xsnap.app` 后再打开（仅首次需要）。
 > macOS 首次截图需在「系统设置 → 隐私与安全性 → 屏幕录制」中授权 Xsnap；使用滚动长截图需另外在「辅助功能」中授权（用于模拟滚轮）。录屏优先调用系统 `ffmpeg`（含 libx264）输出 MP4，没有则自动输出 GIF。
 > Linux 下 OCR 需要安装 `tesseract-ocr`（中文语言包 `tesseract-ocr-chi-sim`）。
+> Windows 下 OCR / 翻译开箱即用（使用系统内置 OCR；若系统未安装中文 OCR 语言包，请在「设置 → 时间和语言 → 语言和区域」中添加中文并安装“光学字符识别”可选功能，或安装 tesseract 作为回退）。录屏优先调用本机 `ffmpeg` 输出 MP4，没有则自动退化为 GIF。
+> Windows 高 DPI（125% / 150% / 200%）、多显示器及混合 DPI 下，覆盖层、贴图、控制栏、长截图与录屏均已按物理像素/显示 ID 对齐；覆盖层未取得焦点或页面无响应时，按 `Esc` 也会由后台兜底退出，`Alt+F4` 会结束本次截图并恢复设置窗口。
 
 ## 从源码构建
 
@@ -90,7 +92,7 @@ xsnap/
 │   ├── src/overlay.rs     # 屏幕捕获、覆盖层窗口生命周期
 │   ├── src/longcap.rs     # 滚动长截图（自动滚动 + 重叠帧拼接）
 │   ├── src/record.rs      # 区域录屏（ffmpeg → MP4 / 无 ffmpeg 退化 GIF）
-│   ├── src/ocr.rs         # OCR（macOS Vision / tesseract）
+│   ├── src/ocr.rs         # OCR（macOS Vision / Windows 内置 OCR / tesseract）
 │   ├── src/windows.rs     # 设置 / 赞赏 / 贴图窗口、系统托盘
 │   ├── src/settings.rs    # 设置与键值存储
 │   └── src/lib.rs         # 命令注册、剪贴板、对话框、更新、单实例

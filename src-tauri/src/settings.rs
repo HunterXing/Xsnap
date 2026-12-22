@@ -40,9 +40,15 @@ pub struct Store {
 }
 
 fn read_json(path: &Path, fallback: Value) -> Value {
-    std::fs::read_to_string(path)
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(_) => return fallback,
+    };
+    // 兼容带 UTF-8 BOM 的配置文件（Windows 编辑器/脚本常写入 BOM），
+    // 避免整份设置被判定解析失败而重置为默认值。
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    serde_json::from_str::<Value>(raw)
         .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .filter(|value| value.is_object())
         .unwrap_or(fallback)
 }

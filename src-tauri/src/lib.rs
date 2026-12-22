@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// 选区（逻辑 DIP 屏幕坐标）。
@@ -65,6 +65,16 @@ pub struct AppState {
     pub recording: Mutex<Option<record::RecordingHandle>>,
     /// 截图开始时被隐藏的主窗口 label（截图结束后恢复显示）。
     pub hidden_main_windows: Mutex<Vec<String>>,
+    /// 截图请求代际：快速重复触发时只允许最新一次创建/清理覆盖层。
+    pub capture_generation: AtomicU64,
+    /// 当前会话是否至少有一个覆盖层页面完成就绪。
+    pub overlay_ready_seen: AtomicBool,
+    /// 本次截图开始的时间戳（毫秒），用于诊断唤起耗时。
+    pub capture_started_ms: AtomicU64,
+    /// 保存对话框是否打开（打开期间 Esc 兜底关闭会话需让位给对话框）。
+    pub dialog_open: AtomicBool,
+    /// 覆盖层页面最近一次心跳时间戳（毫秒），用于判断 WebView 是否卡死。
+    pub overlay_heartbeat_ms: AtomicU64,
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +335,7 @@ struct DialogFilter {
 #[tauri::command]
 async fn show_save_dialog(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     title: Option<String>,
     default_path: Option<String>,
@@ -339,12 +350,15 @@ async fn show_save_dialog(
             None => (Vec::new(), None),
         }
     };
+    state.dialog_open.store(true, Ordering::SeqCst);
     for label in &overlay_labels {
         if let Some(window) = app.get_webview_window(label) {
             let _ = window.set_always_on_top(false);
         }
     }
-    let mut builder = app.dialog().file();
+    // Windows 上不设置 parent 的对话框不是模态窗口，容易被置顶覆盖层/其它窗口压住，
+    // 也可能跑到任务栏后面；把保存对话框挂到发起截图的覆盖层窗口上。
+    let mut builder = app.dialog().file().set_parent(&window);
     if let Some(title) = title {
         builder = builder.set_title(title);
     }
@@ -369,14 +383,18 @@ async fn show_save_dialog(
         .await
         .ok()
         .flatten();
+    state.dialog_open.store(false, Ordering::SeqCst);
     for label in &overlay_labels {
         if let Some(window) = app.get_webview_window(label) {
             let _ = window.set_always_on_top(true);
         }
     }
-    if let Some(label) = focus_label {
-        if let Some(window) = app.get_webview_window(&label) {
-            let _ = window.set_focus();
+    // 焦点回到发起保存的窗口（多屏时不要固定焦点到光标所在屏）。
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.set_focus();
+    } else if let Some(label) = focus_label {
+        if let Some(focus_window) = app.get_webview_window(&label) {
+            let _ = focus_window.set_focus();
         }
     }
     Ok(selected
@@ -385,18 +403,28 @@ async fn show_save_dialog(
 }
 
 #[tauri::command]
-fn write_file(path: String, data: String, encoding: Option<String>) -> Value {
-    let bytes = if encoding.as_deref() == Some("base64") {
-        base64::engine::general_purpose::STANDARD.decode(data.trim())
-    } else {
-        Ok(data.into_bytes())
-    };
-    match bytes {
-        Ok(bytes) => match std::fs::write(&path, bytes) {
-            Ok(_) => json!({ "success": true }),
-            Err(err) => json!({ "success": false, "error": err.to_string() }),
-        },
-        Err(err) => json!({ "success": false, "error": format!("无效的 base64 数据: {err}") }),
+async fn write_file(path: String, data: String, encoding: Option<String>) -> Value {
+    // 大截图 base64 解码与写盘放到阻塞线程，避免卡住主线程/UI。
+    match tauri::async_runtime::spawn_blocking(move || {
+        let bytes = if encoding.as_deref() == Some("base64") {
+            base64::engine::general_purpose::STANDARD.decode(data.trim())
+        } else {
+            Ok(data.into_bytes())
+        };
+        match bytes {
+            Ok(bytes) => match std::fs::write(&path, bytes) {
+                Ok(_) => json!({ "success": true }),
+                Err(err) => json!({ "success": false, "error": err.to_string() }),
+            },
+            Err(err) => {
+                json!({ "success": false, "error": format!("无效的 base64 数据: {err}") })
+            }
+        }
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(err) => json!({ "success": false, "error": err.to_string() }),
     }
 }
 
@@ -424,6 +452,27 @@ struct HttpRequestOptions {
     body: Option<String>,
 }
 
+/// 复用的 HTTP 客户端：避免每次翻译都重建连接池。
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+/// 安装 rustls 加密提供者并返回共享客户端。
+/// reqwest 以 rustls-no-provider 特性编译，未安装 CryptoProvider 时 `Client::build()` 会 panic；
+/// 之前只在更新检查（启动 4 秒后）里顺带安装，关闭自动更新或启动后立刻翻译会直接崩溃。
+#[allow(deprecated)]
+fn http_client() -> Result<reqwest::Client, String> {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(25))
+                .build()
+                .map_err(|err| err.to_string())
+        })
+        .clone()
+}
+
 #[tauri::command]
 async fn http_request(url: String, options: Option<HttpRequestOptions>) -> Result<Value, String> {
     let options = options.unwrap_or(HttpRequestOptions {
@@ -437,10 +486,7 @@ async fn http_request(url: String, options: Option<HttpRequestOptions>) -> Resul
         .to_uppercase();
     let method = reqwest::Method::from_bytes(method_name.as_bytes())
         .map_err(|err| format!("无效的请求方法: {err}"))?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(25))
-        .build()
-        .map_err(|err| err.to_string())?;
+    let client = http_client()?;
     let mut request = client.request(method, &url);
     if let Some(headers) = options.headers {
         for (key, value) in headers {
@@ -455,8 +501,9 @@ async fn http_request(url: String, options: Option<HttpRequestOptions>) -> Resul
         .await
         .map_err(|err| format!("网络请求失败: {err}"))?;
     let status = response.status().as_u16();
+    let final_url = response.url().to_string();
     let body = response.text().await.map_err(|err| err.to_string())?;
-    Ok(json!({ "status": status, "body": body }))
+    Ok(json!({ "status": status, "body": body, "url": final_url }))
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +638,11 @@ pub fn run() {
                 longcap_result: Mutex::new(None),
                 recording: Mutex::new(None),
                 hidden_main_windows: Mutex::new(Vec::new()),
+                capture_generation: AtomicU64::new(0),
+                overlay_ready_seen: AtomicBool::new(false),
+                capture_started_ms: AtomicU64::new(0),
+                dialog_open: AtomicBool::new(false),
+                overlay_heartbeat_ms: AtomicU64::new(0),
             };
             app.manage(state);
 
@@ -655,6 +707,7 @@ pub fn run() {
             overlay::get_displays,
             overlay::get_capture_image,
             overlay::overlay_ready,
+            overlay::overlay_heartbeat,
             overlay::finish_session,
             overlay::start_capture_command,
             windows::create_pin,
@@ -674,13 +727,50 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("启动 Xsnap 失败")
         .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                if code.is_none() {
-                    let state = app_handle.state::<AppState>();
-                    if !state.quitting.load(Ordering::SeqCst) {
-                        api.prevent_exit();
+            match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() {
+                        let state = app_handle.state::<AppState>();
+                        if !state.quitting.load(Ordering::SeqCst) {
+                            api.prevent_exit();
+                        }
                     }
                 }
+                // Alt+F4 / 任务栏关闭：外层窗口被要求关闭时取消本次截图并恢复主窗口，
+                // 不能只关掉一个覆盖层窗口而把其它屏/设置窗口留在异常状态。
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label.starts_with("overlay-") => {
+                    api.prevent_close();
+                    overlay::finish_session_inner(app_handle);
+                    overlay::restore_main_windows(app_handle);
+                }
+                // 覆盖层被外部意外销毁时也清理会话，避免设置窗口永久隐藏。
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } if label.starts_with("overlay-") => {
+                    let session_has_label = app_handle
+                        .try_state::<AppState>()
+                        .map(|state| {
+                            state
+                                .session
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .map(|session| session.labels.iter().any(|item| item == &label))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if session_has_label {
+                        overlay::finish_session_inner(app_handle);
+                        overlay::restore_main_windows(app_handle);
+                    }
+                }
+                _ => {}
             }
         });
 }

@@ -33,6 +33,18 @@
   var LANGUAGE_LABELS = { zh: '中文', en: '英文', ja: '日文', ko: '韩文', other: '外文' }
   /** 必应网页翻译会话缓存（IG/IID/防滥用 token，约 15 分钟有效）。 */
   var bingSession = null
+  /** 必应翻译默认站点：固定 cn.bing.com，避免 www 在部分地区 302 后 POST 被重放为 GET。 */
+  var BING_URL = 'https://cn.bing.com'
+  /** 必应翻译页面地址。 */
+  var BING_TRANSLATOR_URL = BING_URL + '/translator'
+  /**
+   * 必应请求使用的 User-Agent。实测必应对「Edge UA 但缺少 sec-ch-ua」的请求返回 403，
+   * 对无 UA 的客户端也可能返回 401；固定 Chrome UA 最稳。
+   */
+  var BING_USER_AGENT =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+  /** 必应会话缓存时长（页面 token 实际有效期约 1 小时，这里保守缓存 15 分钟）。 */
+  var BING_SESSION_TTL_MS = 15 * 60 * 1000
 
   /**
    * 校验并规范化设置对象，过滤非法 provider/rule。
@@ -184,7 +196,8 @@
   function providerLanguageCodes(detected, target, provider) {
     var zhCode = provider === 'youdao' ? 'zh-CHS' : 'zh-Hans'
     var toCode = target === 'en' ? 'en' : zhCode
-    var fromCode = 'auto'
+    // 必应只接受 auto-detect（传 auto 会返回 HTTP 200 + statusCode 400）；有道使用 auto。
+    var fromCode = provider === 'youdao' ? 'auto' : 'auto-detect'
     if (detected === 'zh') fromCode = zhCode
     else if (detected === 'en') fromCode = 'en'
     else if (detected === 'ja') fromCode = 'ja'
@@ -215,14 +228,29 @@
    */
   async function fetchWithTimeout(url, options, timeoutMs) {
     var controller = new AbortController()
-    var timer = setTimeout(function () {
-      controller.abort()
-    }, timeoutMs)
+    var timedOut = false
+    var timer = null
+    // __xsnapFetch 经 Tauri IPC 转发，不监听 AbortSignal，仅靠 abort() 无法中断等待；
+    // 这里用 Promise.race 保证桥接路径也能按超时返回错误。
+    var timeoutPromise = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        timedOut = true
+        try {
+          controller.abort()
+        } catch (error) {
+          /* 忽略中止失败 */
+        }
+        reject(new Error('翻译请求超时，请检查网络后重试'))
+      }, timeoutMs)
+    })
     try {
       var doFetch = window.__xsnapFetch || fetch
-      return await doFetch(url, Object.assign({}, options || {}, { signal: controller.signal }))
+      return await Promise.race([
+        doFetch(url, Object.assign({}, options || {}, { signal: controller.signal })),
+        timeoutPromise
+      ])
     } catch (error) {
-      if (error && error.name === 'AbortError') {
+      if (timedOut || (error && error.name === 'AbortError')) {
         throw new Error('翻译请求超时，请检查网络后重试')
       }
       throw new Error('翻译请求失败：' + (error && error.message ? error.message : String(error)))
@@ -232,34 +260,59 @@
   }
 
   /**
+   * 从响应地址推断必应请求应使用的主机；响应未带最终地址时回退到 cn.bing.com。
+   * @param {{url?:string}|null} response 页面响应。
+   * @returns {string} 站点根地址（仅允许 https 的 bing.com 子域）。
+   */
+  function bingOrigin(response) {
+    var finalUrl = response && typeof response.url === 'string' ? response.url : ''
+    var match = /^https:\/\/([a-z0-9.-]+\.bing\.com)\//i.exec(finalUrl)
+    return match ? 'https://' + match[1] : BING_URL
+  }
+
+  /**
    * 获取必应网页翻译会话（页面内嵌 IG/IID 与防滥用 token）。
    * @param {boolean} force 是否强制刷新。
-   * @returns {Promise<{ig:string,iid:string,key:string,token:string,fetchedAt:number}>} 会话信息。
+   * @returns {Promise<{ig:string,iid:string,key:string,token:string,origin:string,fetchedAt:number}>} 会话信息。
    */
   async function getBingSession(force) {
-    if (!force && bingSession && Date.now() - bingSession.fetchedAt < 15 * 60 * 1000) {
+    if (!force && bingSession && Date.now() - bingSession.fetchedAt < BING_SESSION_TTL_MS) {
       return bingSession
     }
     var response = await fetchWithTimeout(
-      'https://cn.bing.com/translator',
-      { method: 'GET', credentials: 'include', headers: { Accept: 'text/html' } },
+      BING_TRANSLATOR_URL,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          Accept: 'text/html',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          'User-Agent': BING_USER_AGENT
+        }
+      },
       15000
     )
     if (!response.ok) {
       throw new Error('必应翻译页面加载失败（HTTP ' + response.status + '）')
     }
     var html = await response.text()
-    var ig = (/IG:"([A-F0-9]+)"/.exec(html) || [])[1]
-    var iid = (/data-iid="([^"]+)"/.exec(html) || [])[1]
-    var helper = /params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)",(\d+)\]/.exec(html)
+    var ig = (/IG\s*:\s*"([A-Fa-f0-9]+)"/.exec(html) || [])[1]
+    // 优先取翻译主容器 #rich_tta 上的 data-iid，避免页面其它模块的 data-iid 抢先匹配。
+    var iidMatch =
+      /id="rich_tta"[^>]*data-iid="([^"]+)"/.exec(html) || /data-iid="([^"]+)"/.exec(html)
+    // 页面上的 data-iid 偶尔带尾随杂字符（如 `translator.5023")`），这里只保留合法字符。
+    var iid = iidMatch ? iidMatch[1].trim().replace(/[^A-Za-z0-9._-].*$/, '') : ''
+    var helper =
+      /params_AbusePreventionHelper\s*=\s*\[\s*(\d+)\s*,\s*"([^"]+)"\s*,\s*(\d+)\s*\]/.exec(html)
     if (!ig || !iid || !helper) {
-      throw new Error('必应翻译页面解析失败，请稍后重试或切换为有道翻译')
+      throw new Error('必应翻译页面解析失败（页面结构可能已更新），请稍后重试或切换为有道翻译')
     }
     bingSession = {
       ig: ig,
       iid: iid,
       key: helper[1],
       token: helper[2],
+      origin: bingOrigin(response),
       fetchedAt: Date.now()
     }
     return bingSession
@@ -274,19 +327,32 @@
   async function translateWithBing(text, langs) {
     var session = await getBingSession(false)
     for (var attempt = 0; attempt < 2; attempt += 1) {
+      var origin = session.origin || BING_URL
+      var fromLang = langs.from && langs.from !== 'auto' ? langs.from : 'auto-detect'
       var body = new URLSearchParams({
-        fromLang: langs.from || 'auto-detect',
+        fromLang: fromLang,
         to: langs.to,
         text: text,
         token: session.token,
         key: session.key
       })
       var response = await fetchWithTimeout(
-        'https://cn.bing.com/ttranslatev3?isVertical=1&&IG=' + session.ig + '&IID=' + session.iid + '.1',
+        origin +
+          '/ttranslatev3?isVertical=1&&IG=' +
+          encodeURIComponent(session.ig) +
+          '&IID=' +
+          encodeURIComponent(session.iid),
         {
           method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: '*/*',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+            'User-Agent': BING_USER_AGENT,
+            Referer: origin + '/translator',
+            Origin: origin
+          },
           body: body.toString()
         },
         20000
@@ -295,17 +361,41 @@
         var data = await response.json().catch(function () {
           return null
         })
-        var item = Array.isArray(data) ? data[0] : null
-        var translated =
-          item && item.translations && item.translations[0] && item.translations[0].text
-        if (typeof translated === 'string' && translated.length > 0) {
-          return {
-            text: translated,
-            detected: item.detectedLanguage && item.detectedLanguage.language
+        if (Array.isArray(data)) {
+          var item = data[0]
+          var translated =
+            item && item.translations && item.translations[0] && item.translations[0].text
+          if (typeof translated === 'string' && translated.length > 0) {
+            return {
+              text: translated,
+              detected: item.detectedLanguage && item.detectedLanguage.language
+            }
           }
+          if (item && item.errorMessage) {
+            throw new Error('必应翻译失败：' + item.errorMessage)
+          }
+          throw new Error('必应翻译返回格式异常')
+        }
+        // 必应失败时仍可能返回 HTTP 200：statusCode 205 表示 token 失效、400 表示参数/语言不受支持。
+        var statusCode = data && data.statusCode != null ? Number(data.statusCode) : null
+        if (statusCode === 205 || statusCode === 401 || statusCode === 403) {
+          if (attempt === 0) {
+            session = await getBingSession(true)
+            continue
+          }
+          throw new Error('必应翻译会话校验失败，请稍后重试或切换为有道翻译')
+        }
+        if (statusCode === 400) {
+          throw new Error('必应翻译请求被拒绝（状态码 400：语言代码或文本不受支持）')
+        }
+        if (statusCode) {
+          throw new Error('必应翻译失败（状态码 ' + statusCode + '）')
         }
         if (data && data.error) {
           throw new Error('必应翻译失败：' + (data.error.message || data.error.code || '未知错误'))
+        }
+        if (!data) {
+          throw new Error('必应翻译返回空响应，请检查网络后重试')
         }
         throw new Error('必应翻译返回格式异常')
       }

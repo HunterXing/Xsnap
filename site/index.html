@@ -13,7 +13,7 @@
 <meta property="og:type" content="website" />
 <link rel="canonical" href="https://xsnap.fibona.cn/" />
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Xsnap","operatingSystem":"Windows, macOS, Linux","applicationCategory":"UtilitiesApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"license":"https://opensource.org/licenses/MIT","url":"https://xsnap.fibona.cn/","downloadUrl":"https://github.com/HunterXing/Xsnap/releases/latest","softwareVersion":"1.2.1"}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Xsnap","operatingSystem":"Windows, macOS, Linux","applicationCategory":"UtilitiesApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"license":"https://opensource.org/licenses/MIT","url":"https://xsnap.fibona.cn/","downloadUrl":"https://github.com/HunterXing/Xsnap/releases/latest","softwareVersion":"1.2.2"}
 </script>
 <style>
   :root {
@@ -379,7 +379,7 @@
     <div class="wrap">
       <div class="hero-grid">
         <div class="hero-copy">
-          <span class="pill"><i class="dot"></i><b>v1.2.1</b> 已发布 · Rust + Tauri 2</span>
+          <span class="pill"><i class="dot"></i><b>v1.2.2</b> · Rust + Tauri 2</span>
           <h1 class="title">把灵感，<br /><span class="grad">一框留住</span></h1>
           <p class="lead">Xsnap 是一款轻巧的跨平台截图工具：拖动框选、箭头与马赛克<span class="nb">标注</span>，也支持滚动长截图与区域<span class="nb">录屏</span>；一键提取画面里的文字并翻译，还能把截图钉在屏幕最上层<span class="nb">随时</span>对照。</p>
           <div class="hero-cta">
@@ -492,7 +492,7 @@
         <div class="card c-c reveal">
           <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8V5h3M19 8V5h-3M5 16v3h3M19 16v3h-3" /><path d="M8 10h8M8 14h5" /></svg></div>
           <h3>OCR 文字提取</h3>
-          <p>macOS 使用系统 Vision 框架，离线、无需安装；Linux / Windows 使用 tesseract，中英文双语。结果可编辑、一键复制。</p>
+          <p>macOS 使用系统 Vision 框架，Windows 优先使用系统内置 OCR（离线、通常无需安装、自动兼顾中英文），Linux 使用 tesseract；Windows 缺少对应语言包时自动回退并提示。结果可编辑、一键复制。</p>
         </div>
         <div class="card c-d reveal">
           <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9M8.5 4v2M6 6c.8 3 2.8 5.4 5.5 6.8M11 6c-.8 3-2.8 5.4-5.5 6.8" /><path d="M14 19l3.5-8 3.5 8M15.2 16.5h4.6" /></svg></div>
@@ -527,6 +527,7 @@
               <span class="os-chip">Linux x64</span>
               <span class="os-chip">arm64 筹备中</span>
             </div>
+            <div class="new-list"><span class="new-tag">v1.2.2 修复</span>Windows 高 DPI / 多屏适配 · Esc / 右键 / Alt+F4 可靠退出与兜底 · 内置系统 OCR 与翻译修复 · 唤起速度优化</div>
             <div class="new-list"><span class="new-tag">v1.2.1 修复</span>修改快捷键失败时回滚旧快捷键 · 截图结束后设置 / 赞赏窗口自动恢复显示</div>
             <div class="new-list"><span class="new-tag">v1.2.0 新增</span>滚动长截图（自动滚动拼接）· 区域录屏（MP4 / GIF）· 快捷键 C / V</div>
             <div class="new-list"><span class="new-tag">v1.1.0</span>工具快捷键 · 1–6 选色 · Delete 删除选中标注 · Shift 约束 · 贴图滚轮缩放与复制</div>
@@ -550,7 +551,7 @@
           <h3>提取文字，只要一框</h3>
           <p>选区内文字识别后直接显示在右上角面板，可一键复制全部；点「翻译」还会顺手翻好。</p>
           <ul class="ticks">
-            <li>离线优先：macOS 走系统 Vision，无需安装</li>
+            <li>离线优先：macOS 走系统 Vision、Windows 走系统内置 OCR，通常无需安装</li>
             <li>识别结果可编辑、可复制，自动统计字符数</li>
             <li>与翻译、标注、贴图同一覆盖层内联动</li>
           </ul>
@@ -578,8 +579,8 @@
         <p>所有安装包均由 GitHub Releases 分发，下方链接始终指向最新版本。下载时会自动高亮并推荐你的平台。</p>
       </div>
       <div class="changelog reveal">
-        <span class="cl-tag">v1.2.1</span>
-        <span class="cl-text">本次更新：修复设置页修改截图快捷键失败时旧快捷键一并丢失的问题（失败自动回滚并重新注册旧键）；修复截图结束后设置 / 赞赏窗口不再恢复显示的问题。</span>
+        <span class="cl-tag">v1.2.2</span>
+        <span class="cl-text">本次更新：Windows 专项修复——高 DPI/混合 DPI 下覆盖层、贴图、控制栏、长截图与录屏按物理像素对齐；修复 OCR/翻译结果文本框聚焦时按 Esc 无法退出的问题，并新增右键取消、未聚焦/页面无响应时的 Esc 兜底、Alt+F4 清理与快速重复触发竞态修复；Windows 改用系统内置 OCR，打通 OCR 与必应/有道翻译；修复无更新检查时翻译可能崩溃、必应请求失败、超时无效等问题。性能方面，Windows 热键唤起覆盖层由约 0.85s 降至约 0.35s（关闭 DWM 过渡动画、快速 PNG 编码、仅隐藏主窗时才等待），智能选区检测提速约 4 倍。</span>
         <a class="cl-link" href="https://github.com/HunterXing/Xsnap/releases" target="_blank" rel="noopener">更新说明 →</a>
       </div>
       <div class="dl-grid" id="dl-grid">

@@ -6079,7 +6079,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xsnap"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -6089,6 +6089,7 @@ dependencies = [
  "image",
  "mouse_position",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -6100,6 +6101,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "windows 0.61.3",
  "xcap",
 ]
 

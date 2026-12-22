@@ -89,6 +89,24 @@ function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 /**
+ * 从任意异常值提取可读的错误信息。
+ * Tauri invoke 失败时 reject 的是字符串（不是 Error 实例），Windows 上尤其常见；
+ * 只判断 instanceof Error 会丢掉真实原因（如“未安装 tesseract”），只剩笼统的失败提示。
+ * @param error 捕获到的异常值。
+ * @param fallback 无法提取时的兜底文案。
+ * @returns 可直接展示给用户的错误信息。
+ */
+function describeError(error, fallback) {
+    if (typeof error === 'string' && error.trim())
+        return error.trim();
+    if (error && typeof error === 'object') {
+        const message = error.message;
+        if (typeof message === 'string' && message.trim())
+            return message.trim();
+    }
+    return fallback;
+}
+/**
  * 读取 Rust 侧预捕获的指定显示器冻结画面（覆盖层与显示器一一对应）。
  * @param display 目标显示器。
  * @returns 截图数据与原生像素缩放比。
@@ -132,15 +150,12 @@ function resolveOverlayIndex() {
  * @returns 无返回值；首帧准备完成后设置 window.__ztScreenshotReady。
  */
 async function setupSelectMode() {
-    if (ztools.ready) {
-        try {
-            await ztools.ready;
-        }
-        catch {
-            /* 忽略本地存储读取异常 */
-        }
-    }
-    const allDisplays = (await ztools.getAllDisplays()) || [];
+    // 本地存储就绪（db_get_all）与显示器查询相互独立，并行等待以少一次串行 IPC 往返。
+    const readyPromise = ztools.ready
+        ? Promise.resolve(ztools.ready).catch(() => undefined)
+        : Promise.resolve(undefined);
+    const [, displaysRaw] = await Promise.all([readyPromise, ztools.getAllDisplays()]);
+    const allDisplays = displaysRaw || [];
     if (allDisplays.length === 0)
         throw new Error('未检测到可用显示器');
     // Rust 以 overlay-<index> 作为窗口 label 指定目标显示器；缺失时回退主显示器。
@@ -176,9 +191,10 @@ async function setupSelectMode() {
     const root = el('root');
     root.style.width = `${unionWidth}px`;
     root.style.height = `${unionHeight}px`;
-    // 主画布由 GPU 加速渲染；仅马赛克采样用的临时画布使用 willReadFrequently。
+    // 主画布由 GPU 加速渲染；整屏始终覆盖不透明底图，声明 alpha:false 可省去合成时的透明混合。
+    // 仅马赛克采样用的临时画布使用 willReadFrequently。
     const canvas = el('canvas');
-    const rawCtx = canvas.getContext('2d');
+    const rawCtx = canvas.getContext('2d', { alpha: false });
     if (!rawCtx)
         throw new Error('无法创建截图画布上下文');
     const ctx = rawCtx;
@@ -202,7 +218,7 @@ async function setupSelectMode() {
     const fullCanvas = document.createElement('canvas');
     fullCanvas.width = Math.max(1, Math.round(unionWidth * scale));
     fullCanvas.height = Math.max(1, Math.round(unionHeight * scale));
-    const fullCtx = fullCanvas.getContext('2d');
+    const fullCtx = fullCanvas.getContext('2d', { alpha: false });
     if (!fullCtx)
         throw new Error('无法创建截图底图画布');
     fullCtx.drawImage(displayLayers[0].image, 0, 0, fullCanvas.width, fullCanvas.height);
@@ -210,7 +226,7 @@ async function setupSelectMode() {
     const dimCanvas = document.createElement('canvas');
     dimCanvas.width = fullCanvas.width;
     dimCanvas.height = fullCanvas.height;
-    const dimCtx = dimCanvas.getContext('2d');
+    const dimCtx = dimCanvas.getContext('2d', { alpha: false });
     if (!dimCtx)
         throw new Error('无法创建截图遮罩画布');
     dimCtx.drawImage(fullCanvas, 0, 0);
@@ -267,7 +283,15 @@ async function setupSelectMode() {
     let baseCropCanvas = null;
     let baseCropKey = '';
     let baseCropScale = 1;
+    /** 当前选区底图的 PNG data URL 缓存（选区未变化时复用，避免 OCR/翻译重复编码）。 */
+    let baseCropDataUrl = '';
+    let baseCropDataUrlKey = '';
+    /** 最近一次成功 OCR 的结果缓存，同一选区再次识别/翻译时直接复用。 */
+    let ocrCacheKey = '';
+    let ocrCacheText = '';
     let rafId = null;
+    /** 最近一次写入画布的鼠标光标，避免 pointermove 高频重复写样式。 */
+    let lastCanvasCursor = '';
     let toolbarMetricsKey = '';
     let toolbarMetrics = { width: 0, height: 0 };
     let paletteMetricsKey = '';
@@ -296,6 +320,16 @@ async function setupSelectMode() {
     const translateRoute = el('translate-route');
     const textInput = el('text-input');
     const toast = el('toast');
+    // 每帧渲染会反复访问的按钮/标签引用一次性缓存，避免 updateChrome 每帧查询 DOM。
+    const toolbarButtons = Array.from(toolbar.querySelectorAll('[data-tool]'));
+    const colorDots = Array.from(palette.querySelectorAll('.color-dot'));
+    const widthButtons = Array.from(palette.querySelectorAll('.width-btn[data-width]'));
+    const undoBtn = el('btn-undo');
+    const redoBtn = el('btn-redo');
+    const ocrBtn = el('btn-ocr');
+    const ocrLabel = ocrBtn.querySelector('span');
+    const translateBtn = el('btn-translate');
+    const translateLabel = translateBtn.querySelector('span');
     const SHAPE_TYPES = [
         'rect',
         'ellipse',
@@ -398,6 +432,24 @@ async function setupSelectMode() {
         baseCropScale = selScale;
         return baseCropCanvas;
     }
+    /** 当前选区底图的缓存键（选区 DIP 范围 + 输出倍率）。 */
+    function currentBaseCropKey() {
+        return `${baseCropKey}|${baseCropScale}`;
+    }
+    /**
+     * 取当前选区底图的 PNG data URL：同一选区重复 OCR/翻译时复用编码结果，
+     * 避免每次大选区都重新执行一遍 canvas.toDataURL 编码。
+     * @returns PNG data URL。
+     */
+    function getBaseCropDataUrl() {
+        const crop = ensureBaseCrop();
+        const key = currentBaseCropKey();
+        if (baseCropDataUrl && baseCropDataUrlKey === key)
+            return baseCropDataUrl;
+        baseCropDataUrl = crop.toDataURL('image/png');
+        baseCropDataUrlKey = key;
+        return baseCropDataUrl;
+    }
     /**
      * 懒加载单个显示器的原始像素数据（仅马赛克采样使用）。
      * @param layer 显示器图层。
@@ -473,7 +525,7 @@ async function setupSelectMode() {
                 ? hoverCandidates.length > 1
                     ? `单击选中识别到的窗口/弹窗（${hoverCandidateIndex + 1}/${hoverCandidates.length}）· Tab 切换候选 · 拖动自由框选`
                     : '单击选中识别到的窗口/弹窗 · 拖动自由框选'
-                : '移动鼠标自动识别窗口/弹窗并框选；或拖动自由框选 · Esc 取消';
+                : '移动鼠标自动识别窗口/弹窗并框选；或拖动自由框选 · 右键或 Esc 取消';
         if (hintTextKey === text)
             return;
         hintTextKey = text;
@@ -1076,6 +1128,13 @@ async function setupSelectMode() {
             return 'ns-resize';
         return 'ew-resize';
     }
+    /** 仅在光标样式变化时写 canvas 样式，避免高频 pointermove 反复触发样式更新。 */
+    function setCanvasCursor(cursor) {
+        if (lastCanvasCursor === cursor)
+            return;
+        lastCanvasCursor = cursor;
+        canvas.style.cursor = cursor;
+    }
     /**
      * 按当前交互状态与指针位置刷新画布光标：输入态工字、可拖动对象/选区四向移动、拖拽中抓取、控制点缩放、创建态十字。
      * @param point 指针屏幕坐标（DIP）；缺省使用最近一次悬浮/按下位置。
@@ -1085,59 +1144,59 @@ async function setupSelectMode() {
         const hover = point ?? lastHoverPoint;
         // 正在输入文字/序号标签，或文字工具待输入：显示工字形文本光标。
         if (editingTextAnnotation || activeTool === 'text') {
-            canvas.style.cursor = 'text';
+            setCanvasCursor('text');
             return;
         }
         // 拖拽标注/选区进行中显示抓取态；缩放控制点保持方向光标；框选/绘制保持十字。
         if (mode === 'moving' || mode === 'moving-annotation') {
-            canvas.style.cursor = 'grabbing';
+            setCanvasCursor('grabbing');
             return;
         }
         if (mode === 'resizing') {
-            canvas.style.cursor = resizeHandle ? handleResizeCursor(resizeHandle) : 'crosshair';
+            setCanvasCursor(resizeHandle ? handleResizeCursor(resizeHandle) : 'crosshair');
             return;
         }
         if (mode === 'selecting' || mode === 'drawing') {
-            canvas.style.cursor = 'crosshair';
+            setCanvasCursor('crosshair');
             return;
         }
         if (!hover || !selection) {
-            canvas.style.cursor = 'crosshair';
+            setCanvasCursor('crosshair');
             return;
         }
         // 无工具时优先识别选区控制点（含边框外侧半个控制点），悬浮显示对应缩放光标。
         if (activeTool === null) {
             const handle = hitHandle(hover);
             if (handle) {
-                canvas.style.cursor = handleResizeCursor(handle);
+                setCanvasCursor(handleResizeCursor(handle));
                 return;
             }
         }
         // 序号工具待放置、指针在选区外：十字；悬浮在已有标注上由各工具规则决定是否显示移动。
         const insideSelection = pointInsideSelection(hover);
         if (!insideSelection) {
-            canvas.style.cursor = 'crosshair';
+            setCanvasCursor('crosshair');
             return;
         }
         const local = toLocal(hover);
         if (activeTool === null) {
             const hit = hitTestAnnotation(local);
             if (hit || pointInsideSelection(hover)) {
-                canvas.style.cursor = 'move';
+                setCanvasCursor('move');
                 return;
             }
-            canvas.style.cursor = 'crosshair';
+            setCanvasCursor('crosshair');
             return;
         }
         if (activeTool === 'number') {
             // 序号工具：悬浮可拖动标注显示移动；其余位置十字待放置。
             const hit = hitTestAnnotation(local, 'border');
-            canvas.style.cursor = hit ? 'move' : 'crosshair';
+            setCanvasCursor(hit ? 'move' : 'crosshair');
             return;
         }
         // 形状工具激活：可拖动的已有标注显示移动光标，其余位置保持十字绘制状态。
         const hit = hitTestAnnotation(local, 'selected');
-        canvas.style.cursor = hit ? 'move' : 'crosshair';
+        setCanvasCursor(hit ? 'move' : 'crosshair');
     }
     /** 绘制主画布：预渲染暗化底图、选区原图、标注、边框与控制点。 */
     function render() {
@@ -1302,37 +1361,31 @@ async function setupSelectMode() {
                 palette.classList.add('hidden');
             }
         }
-        for (const button of Array.from(toolbar.querySelectorAll('[data-tool]'))) {
+        for (const button of toolbarButtons) {
             button.classList.toggle('active', button.dataset.tool === activeTool);
         }
         const activeColor = selectedAnnotation && 'color' in selectedAnnotation ? selectedAnnotation.color : currentColor;
-        for (const dot of Array.from(palette.querySelectorAll('.color-dot'))) {
+        for (const dot of colorDots) {
             dot.classList.toggle('active', dot.dataset.color === activeColor);
         }
         const activeWidth = selectedAnnotation && 'strokeWidth' in selectedAnnotation
             ? selectedAnnotation.strokeWidth
             : currentWidth;
-        for (const widthBtn of Array.from(palette.querySelectorAll('.width-btn[data-width]'))) {
+        for (const widthBtn of widthButtons) {
             widthBtn.classList.toggle('active', Number(widthBtn.dataset.width) === activeWidth);
         }
         const activeFontSize = selectedAnnotation?.type === 'text' ? selectedAnnotation.fontSize : currentFontSize;
         fontSizeValue.textContent = String(activeFontSize);
         fontDec.disabled = activeFontSize <= MIN_FONT_SIZE;
         fontInc.disabled = activeFontSize >= MAX_FONT_SIZE;
-        const undoBtn = el('btn-undo');
-        const redoBtn = el('btn-redo');
         undoBtn.disabled = undoStack.length === 0;
         redoBtn.disabled = redoStack.length === 0;
-        const ocrBtn = el('btn-ocr');
         ocrBtn.classList.toggle('loading', ocrLoading);
         ocrBtn.disabled = ocrLoading || translateLoading;
-        const ocrLabel = ocrBtn.querySelector('span');
         if (ocrLabel)
             ocrLabel.textContent = ocrLoading ? '识别中…' : '文字提取';
-        const translateBtn = el('btn-translate');
         translateBtn.classList.toggle('loading', translateLoading);
         translateBtn.disabled = translateLoading || ocrLoading;
-        const translateLabel = translateBtn.querySelector('span');
         if (translateLabel)
             translateLabel.textContent = translateLoading ? '翻译中…' : '翻译';
         lockBtn.classList.toggle('active', ratioLocked);
@@ -1536,7 +1589,7 @@ async function setupSelectMode() {
         baseCropCanvas = null;
         baseCropKey = '';
         mode = 'selecting';
-        canvas.style.cursor = 'crosshair';
+        setCanvasCursor('crosshair');
         render();
     }
     /** 鼠标/触摸移动。 */
@@ -2105,7 +2158,7 @@ async function setupSelectMode() {
             await finishSession();
         }
         catch (error) {
-            showToast(error instanceof Error ? error.message : '复制失败');
+            showToast(describeError(error, '复制失败'));
         }
     }
     /** 执行保存：弹出保存对话框并写入 PNG 文件。 */
@@ -2134,7 +2187,7 @@ async function setupSelectMode() {
             await finishSession();
         }
         catch (error) {
-            showToast(error instanceof Error ? error.message : '保存失败');
+            showToast(describeError(error, '保存失败'));
         }
     }
     /** 执行贴图：请求主进程创建置顶贴图窗口展示当前选区并关闭覆盖层。 */
@@ -2153,7 +2206,7 @@ async function setupSelectMode() {
             await finishSession();
         }
         catch (error) {
-            showToast(error instanceof Error ? error.message : '贴图失败');
+            showToast(describeError(error, '贴图失败'));
         }
     }
     /** 执行滚动长截图：把选区交给 Rust 侧模拟滚动并拼接长图。 */
@@ -2166,7 +2219,7 @@ async function setupSelectMode() {
             await finishSession();
         }
         catch (error) {
-            showToast(error instanceof Error ? error.message : '长截图失败');
+            showToast(describeError(error, '长截图失败'));
         }
     }
     /** 执行区域录屏：把选区交给 Rust 侧录制。 */
@@ -2179,7 +2232,7 @@ async function setupSelectMode() {
             await finishSession();
         }
         catch (error) {
-            showToast(error instanceof Error ? error.message : '录屏失败');
+            showToast(describeError(error, '录屏失败'));
         }
     }
     /** 执行文字提取并展示结果面板。 */
@@ -2196,12 +2249,22 @@ async function setupSelectMode() {
         updateChrome();
         let result;
         try {
-            const baseImage = ensureBaseCrop().toDataURL('image/png');
-            const recognized = await ztools.ocr(baseImage, {});
-            result = { success: true, text: recognized?.text || '', blocks: recognized?.blocks || [] };
+            ensureBaseCrop();
+            const cacheKey = currentBaseCropKey();
+            if (ocrCacheKey === cacheKey) {
+                // 同一选区已识别过：冻结画面不变，直接复用结果，避免重复启动 tesseract。
+                result = { success: true, text: ocrCacheText, blocks: [] };
+            }
+            else {
+                const recognized = await ztools.ocr(getBaseCropDataUrl(), {});
+                const text = recognized?.text || '';
+                ocrCacheKey = cacheKey;
+                ocrCacheText = text;
+                result = { success: true, text, blocks: recognized?.blocks || [] };
+            }
         }
         catch (error) {
-            result = { success: false, error: error instanceof Error ? error.message : '文字提取失败' };
+            result = { success: false, error: describeError(error, '文字提取失败') };
         }
         ocrLoading = false;
         updateChrome();
@@ -2243,9 +2306,20 @@ async function setupSelectMode() {
         translateCopy.disabled = true;
         updateChrome();
         try {
-            const baseImage = ensureBaseCrop().toDataURL('image/png');
-            const recognized = await ztools.ocr(baseImage, {});
-            const sourceText = String(recognized?.text || '').trim();
+            ensureBaseCrop();
+            const cacheKey = currentBaseCropKey();
+            let sourceText;
+            if (ocrCacheKey === cacheKey) {
+                // 同一选区刚做过文字提取：复用 OCR 结果，省去一次 tesseract 调用。
+                sourceText = ocrCacheText.trim();
+            }
+            else {
+                const recognized = await ztools.ocr(getBaseCropDataUrl(), {});
+                const text = String(recognized?.text || '');
+                ocrCacheKey = cacheKey;
+                ocrCacheText = text;
+                sourceText = text.trim();
+            }
             if (!sourceText) {
                 translateStatus.textContent = '未识别到文字';
                 return;
@@ -2265,7 +2339,7 @@ async function setupSelectMode() {
         }
         catch (error) {
             translateText.value = '';
-            translateStatus.textContent = error instanceof Error ? error.message : '翻译失败';
+            translateStatus.textContent = describeError(error, '翻译失败');
             translateStatus.classList.add('error');
             translateCopy.disabled = true;
         }
@@ -2285,7 +2359,32 @@ async function setupSelectMode() {
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
-    canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    // 右键取消入口：与 Esc 同层级（先关结果面板/取消当前工具或选中标注，再结束会话），
+    // 避免鼠标操作必须依赖键盘退出；始终阻止系统右键菜单弹出。
+    canvas.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        if (!translatePanel.classList.contains('hidden')) {
+            closeTranslatePanel();
+            document.activeElement?.blur?.();
+            return;
+        }
+        if (!ocrPanel.classList.contains('hidden')) {
+            closeOcrPanel();
+            document.activeElement?.blur?.();
+            return;
+        }
+        if (activeTool !== null) {
+            activeTool = null;
+            render();
+            return;
+        }
+        if (selectedAnnotation) {
+            selectedAnnotation = null;
+            render();
+            return;
+        }
+        void finishSession();
+    });
     /**
      * 切换标注工具（工具栏按钮与键盘快捷键共用）：再次点按同一工具则取消。
      * @param tool 工具类型。
@@ -2298,7 +2397,7 @@ async function setupSelectMode() {
         selectedAnnotation = null;
         render();
     }
-    for (const button of Array.from(toolbar.querySelectorAll('[data-tool]'))) {
+    for (const button of toolbarButtons) {
         button.addEventListener('mousedown', (event) => event.preventDefault());
         button.addEventListener('click', () => {
             const tool = button.dataset.tool;
@@ -2307,7 +2406,7 @@ async function setupSelectMode() {
             selectTool(tool);
         });
     }
-    for (const dot of Array.from(palette.querySelectorAll('.color-dot'))) {
+    for (const dot of colorDots) {
         dot.addEventListener('mousedown', (event) => event.preventDefault());
         dot.addEventListener('click', () => {
             const color = dot.dataset.color;
@@ -2331,7 +2430,7 @@ async function setupSelectMode() {
             updateChrome();
         });
     }
-    for (const widthBtn of Array.from(palette.querySelectorAll('.width-btn[data-width]'))) {
+    for (const widthBtn of widthButtons) {
         widthBtn.addEventListener('mousedown', (event) => event.preventDefault());
         widthBtn.addEventListener('click', () => {
             const width = Number(widthBtn.dataset.width);
@@ -2455,26 +2554,32 @@ async function setupSelectMode() {
         commitInlineText(true);
     });
     window.addEventListener('keydown', (event) => {
+        // 中文输入法组合期间按 Esc 仅取消候选词，不应关闭面板或退出覆盖层。
+        if (event.key === 'Escape' && event.isComposing)
+            return;
         const target = event.target;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'))
-            return;
-        if (event.key === 'Tab' &&
-            !selection &&
-            hoverCandidates.length > 1 &&
-            activeTool === null &&
-            !editingTextAnnotation) {
-            event.preventDefault();
-            cycleHoverCandidate(event.shiftKey ? -1 : 1);
-            return;
-        }
+        const isEditable = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'));
         if (event.key === 'Escape') {
+            // 行内文字标注的编辑框由它自己的 keydown 处理（取消编辑并 stopPropagation）。
+            if (target === textInput)
+                return;
+            // Esc 必须无条件生效：即使焦点在 OCR / 翻译结果文本框里也要能关闭面板并退出，
+            // 否则全屏置顶覆盖层会困住用户（Windows 真实反馈：Esc 退不出，只能重启电脑）。
             event.preventDefault();
+            event.stopPropagation();
             if (!translatePanel.classList.contains('hidden')) {
                 closeTranslatePanel();
+                document.activeElement?.blur?.();
                 return;
             }
             if (!ocrPanel.classList.contains('hidden')) {
                 closeOcrPanel();
+                document.activeElement?.blur?.();
+                return;
+            }
+            if (isEditable) {
+                ;
+                target.blur();
                 return;
             }
             if (activeTool !== null) {
@@ -2488,6 +2593,17 @@ async function setupSelectMode() {
                 return;
             }
             void finishSession();
+            return;
+        }
+        if (isEditable)
+            return;
+        if (event.key === 'Tab' &&
+            !selection &&
+            hoverCandidates.length > 1 &&
+            activeTool === null &&
+            !editingTextAnnotation) {
+            event.preventDefault();
+            cycleHoverCandidate(event.shiftKey ? -1 : 1);
             return;
         }
         if ((event.key === '-' || event.key === '_' || event.key === '=' || event.key === '+') &&
@@ -2508,9 +2624,9 @@ async function setupSelectMode() {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
             event.preventDefault();
             if (event.shiftKey)
-                el('btn-redo').click();
+                redoBtn.click();
             else
-                el('btn-undo').click();
+                undoBtn.click();
             return;
         }
         const mod = event.ctrlKey || event.metaKey;
@@ -2564,14 +2680,15 @@ async function setupSelectMode() {
         }
         const colorIndex = Number(event.key);
         if (Number.isInteger(colorIndex) && colorIndex >= 1 && colorIndex <= COLOR_COUNT) {
-            const dot = palette.querySelectorAll('.color-dot')[colorIndex - 1];
+            const dot = colorDots[colorIndex - 1];
             if (dot) {
                 event.preventDefault();
                 dot.click();
             }
         }
     });
-    // 首帧渲染完成后通知 Rust 显示窗口。
+    // 首帧画布内容已由 render() 同步写入；隐藏窗口下 WebView2/WebKitGTK 的
+    // requestAnimationFrame 可能不触发，直接通知 Rust 显示窗口，避免白等 150ms 兜底。
     render();
     let readySent = false;
     const signalReady = () => {
@@ -2588,9 +2705,13 @@ async function setupSelectMode() {
                 ensurePanelDetector();
         }, 40);
     };
-    requestAnimationFrame(signalReady);
-    // 隐藏窗口在 WebKitGTK 下可能不会触发 requestAnimationFrame，定时器兜底保证就绪信号送达。
-    setTimeout(signalReady, 150);
+    signalReady();
+    // 轻量心跳：页面存活时每 500ms 通知 Rust，卡死时按 Esc 可由 Rust 兜底关闭覆盖层；
+    // 覆盖层窗口销毁后页面与定时器一起回收，无需手动清理。
+    setInterval(() => {
+        ;
+        ztools.heartbeat?.();
+    }, 500);
 }
 /**
  * 捕获或初始化失败时展示可读错误，并允许用户点击/Esc 关闭。
@@ -2599,7 +2720,7 @@ async function setupSelectMode() {
  */
 function showFatalError(error) {
     console.error('[Screenshot] 初始化失败:', error);
-    const message = error instanceof Error ? error.message : String(error);
+    const message = describeError(error, String(error));
     try {
         ;
         window.__xsnapLog?.('fatal error: ' + message + '\n' + (error instanceof Error ? error.stack : ''));

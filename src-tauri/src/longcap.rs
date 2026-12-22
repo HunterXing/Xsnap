@@ -1,8 +1,12 @@
 //! 滚动长截图：在选区上模拟滚轮向下滚动，逐帧截取并按重叠区域拼接成长图。
 
 use crate::overlay::{collect_displays, finish_session_inner};
-use crate::windows::{show_capture_bar, show_longcap_result, BarState};
+use crate::windows::{
+    monitor_for_display, resolve_display_index, show_capture_bar, show_longcap_result, BarState,
+    DisplayHint,
+};
 use base64::Engine;
+#[cfg(not(target_os = "windows"))]
 use enigo::Mouse;
 use image::{imageops, RgbaImage};
 use serde::Serialize;
@@ -30,6 +34,84 @@ const MAX_ITERATIONS: u32 = 160;
 const MAX_DURATION: Duration = Duration::from_secs(180);
 /// 需要的最小重叠比例（重叠高度 / 选区高度）。
 const MIN_OVERLAP_RATIO: f64 = 0.25;
+
+/// 可被取消标志打断的等待；返回 false 表示已取消。
+fn sleep_cancelable(duration: Duration, cancel: &AtomicBool) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
+    }
+}
+
+/// Windows 原生滚动模拟：物理虚拟桌面坐标 + SendInput 滚轮。
+/// enigo 0.6.1 在 Windows 上按主屏（SM_CXSCREEN）归一化绝对坐标且不使用
+/// MOUSEEVENTF_VIRTUALDESK，副屏/负坐标屏会移动到错误位置。
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+mod win_input {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        flags: u32,
+        time: u32,
+        extra_info: usize,
+    }
+
+    #[repr(C)]
+    union InputUnion {
+        mi: MouseInput,
+    }
+
+    #[repr(C)]
+    struct Input {
+        input_type: u32,
+        data: InputUnion,
+    }
+
+    const INPUT_MOUSE: u32 = 0;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const WHEEL_DELTA: i32 = 120;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+    }
+
+    /// 把光标移动到物理桌面坐标（支持负坐标副屏）。
+    pub fn move_cursor(x: i32, y: i32) -> bool {
+        unsafe { SetCursorPos(x, y) != 0 }
+    }
+
+    /// 发送滚轮事件：notches > 0 向下滚动。
+    pub fn scroll_wheel(notches: i32) -> bool {
+        let input = Input {
+            input_type: INPUT_MOUSE,
+            data: InputUnion {
+                mi: MouseInput {
+                    dx: 0,
+                    dy: 0,
+                    mouse_data: (-notches * WHEEL_DELTA) as u32,
+                    flags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    extra_info: 0,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(1, &input, std::mem::size_of::<Input>() as i32) };
+        sent == 1
+    }
+}
 
 /// 截取选区（逻辑 DIP）在监视器物理画面中的对应区域。
 fn capture_crop(
@@ -162,25 +244,16 @@ fn run_longcap(
     app: &AppHandle,
     bounds: crate::Bounds,
     cancel: Arc<AtomicBool>,
+    hint: DisplayHint,
 ) -> Result<LongcapResult, String> {
     let displays = collect_displays();
     if displays.is_empty() {
         return Err("未检测到可用显示器".into());
     }
-    let cx = bounds.x + bounds.width as i32 / 2;
-    let cy = bounds.y + bounds.height as i32 / 2;
-    let idx = displays
-        .iter()
-        .position(|d| {
-            cx >= d.x
-                && cx < d.x + d.width as i32
-                && cy >= d.y
-                && cy < d.y + d.height as i32
-        })
-        .unwrap_or(0);
+    let idx = resolve_display_index(&displays, &bounds, &hint);
     let display = displays[idx].clone();
     let monitors = Monitor::all().map_err(|err| format!("枚举显示器失败: {err}"))?;
-    let monitor = monitors.get(idx).ok_or("显示器索引越界")?;
+    let monitor = monitor_for_display(&monitors, &display, idx).ok_or("显示器索引越界")?;
 
     let mut prev = capture_crop(monitor, &display, &bounds)?;
     let mut acc = prev.clone();
@@ -188,53 +261,114 @@ fn run_longcap(
     let mut note = String::new();
     let started = Instant::now();
 
-    // 用 enigo 模拟滚轮；坐标按平台像素单位换算。
-    let mut enigo = enigo::Enigo::new(&enigo::Settings::default()).ok();
+    let cx = bounds.x + bounds.width as i32 / 2;
+    let cy = bounds.y + bounds.height as i32 / 2;
     let original_cursor = match mouse_position::mouse_position::Mouse::get_mouse_position() {
         mouse_position::mouse_position::Mouse::Position { x, y } => Some((x, y)),
         _ => None,
     };
+    // 非 Windows 仍用 enigo 模拟滚轮；坐标按平台像素单位换算。
+    #[cfg(not(target_os = "windows"))]
     let scale = if cfg!(target_os = "macos") {
         1.0
     } else {
         display.scale_factor.max(1.0)
     };
+    // Windows：逻辑选区中心 → 物理桌面坐标（支持副屏/负坐标/混合 DPI）。
+    #[cfg(target_os = "windows")]
+    let (scroll_x, scroll_y) = {
+        let scale = if display.scale_factor.is_finite() && display.scale_factor > 0.0 {
+            display.scale_factor
+        } else {
+            1.0
+        };
+        let x = display.physical_x + ((cx as f64 - display.x as f64) * scale).round() as i32;
+        let y = display.physical_y + ((cy as f64 - display.y as f64) * scale).round() as i32;
+        (
+            x.clamp(
+                display.physical_x,
+                display.physical_x
+                    + (display.physical_width.saturating_sub(1) as i32),
+            ),
+            y.clamp(
+                display.physical_y,
+                display.physical_y
+                    + (display.physical_height.saturating_sub(1) as i32),
+            ),
+        )
+    };
+    #[cfg(not(target_os = "windows"))]
     let scroll_x = (cx as f64 * scale).round() as i32;
+    #[cfg(not(target_os = "windows"))]
     let scroll_y = (cy as f64 * scale).round() as i32;
 
-    if enigo.is_none() {
+    #[cfg(not(target_os = "windows"))]
+    let mut enigo = enigo::Enigo::new(&enigo::Settings::default()).ok();
+    #[cfg(target_os = "windows")]
+    let can_scroll = true;
+    #[cfg(not(target_os = "windows"))]
+    let can_scroll = enigo.is_some();
+    if !can_scroll {
         note = "无法初始化滚动模拟".into();
     }
 
     let mut notches: i32 = 1;
     let mut iterations = 0u32;
-    while enigo.is_some()
+    while can_scroll
         && iterations < MAX_ITERATIONS
         && acc.height() < MAX_PHYSICAL_HEIGHT
         && !cancel.load(Ordering::SeqCst)
         && started.elapsed() < MAX_DURATION
     {
         iterations += 1;
-        let engine = enigo.as_mut().unwrap();
-        let _ = engine.move_mouse(scroll_x, scroll_y, enigo::Coordinate::Abs);
-        std::thread::sleep(Duration::from_millis(40));
-        if let Err(err) = engine.scroll(notches, enigo::Axis::Vertical) {
-            eprintln!("[xsnap] 滚轮模拟失败: {err}");
-            note = "滚动模拟失败".into();
-            break;
+        #[cfg(target_os = "windows")]
+        {
+            if !win_input::move_cursor(scroll_x, scroll_y) {
+                note = "移动鼠标失败".into();
+                break;
+            }
+            if !sleep_cancelable(Duration::from_millis(40), &cancel) {
+                break;
+            }
+            if !win_input::scroll_wheel(notches) {
+                note = "滚动模拟失败".into();
+                break;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let engine = enigo.as_mut().unwrap();
+            let _ = engine.move_mouse(scroll_x, scroll_y, enigo::Coordinate::Abs);
+            if !sleep_cancelable(Duration::from_millis(40), &cancel) {
+                break;
+            }
+            if let Err(err) = engine.scroll(notches, enigo::Axis::Vertical) {
+                eprintln!("[xsnap] 滚轮模拟失败: {err}");
+                note = "滚动模拟失败".into();
+                break;
+            }
         }
 
         // 等滚动动画停稳：连续两次抓屏一致即视为稳定。
-        std::thread::sleep(Duration::from_millis(120));
+        if !sleep_cancelable(Duration::from_millis(120), &cancel) {
+            break;
+        }
         let mut frame = capture_crop(monitor, &display, &bounds)?;
+        let mut cancelled = false;
         for _ in 0..12 {
-            std::thread::sleep(Duration::from_millis(70));
+            if !sleep_cancelable(Duration::from_millis(70), &cancel) {
+                cancelled = true;
+                break;
+            }
             let next = capture_crop(monitor, &display, &bounds)?;
             let same = frames_close(&frame, &next);
             frame = next;
             if same {
                 break;
             }
+        }
+        if cancelled || cancel.load(Ordering::SeqCst) {
+            break;
         }
         // 画面没有变化：已到底部。
         if frames_close(&prev, &frame) {
@@ -289,12 +423,19 @@ fn run_longcap(
         iterations, segments, acc.height(), note
     );
     // 恢复鼠标位置。
-    if let (Some(engine), Some((ox, oy))) = (enigo.as_mut(), original_cursor) {
-        let _ = engine.move_mouse(
-            (ox as f64 / scale).round() as i32,
-            (oy as f64 / scale).round() as i32,
-            enigo::Coordinate::Abs,
-        );
+    if let Some((ox, oy)) = original_cursor {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = win_input::move_cursor(ox, oy);
+        }
+        #[cfg(not(target_os = "windows"))]
+        if let Some(engine) = enigo.as_mut() {
+            let _ = engine.move_mouse(
+                (ox as f64 / scale).round() as i32,
+                (oy as f64 / scale).round() as i32,
+                enigo::Coordinate::Abs,
+            );
+        }
     }
 
     let mut buffer: Vec<u8> = Vec::new();
@@ -316,7 +457,12 @@ fn run_longcap(
 
 /// 启动滚动长截图（由覆盖层在选区确定后调用）。
 #[tauri::command]
-pub fn longcap_start(app: AppHandle, bounds: crate::Bounds) -> Result<(), String> {
+pub fn longcap_start(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    bounds: crate::Bounds,
+) -> Result<(), String> {
+    let hint = DisplayHint::from_window(&app, &window);
     let state = app.state::<crate::AppState>();
     {
         let mut running = state.longcap_running.lock().unwrap();
@@ -349,11 +495,11 @@ pub fn longcap_start(app: AppHandle, bounds: crate::Bounds) -> Result<(), String
             std::thread::sleep(Duration::from_millis(320));
         })
         .await;
-        let _ = show_capture_bar(&app2, &bounds, 340.0);
+        let _ = show_capture_bar(&app2, &bounds, 340.0, &hint);
 
         let app3 = app2.clone();
         let result = match tauri::async_runtime::spawn_blocking(move || {
-            run_longcap(&app3, bounds, cancel)
+            run_longcap(&app3, bounds, cancel, hint)
         })
         .await
         {

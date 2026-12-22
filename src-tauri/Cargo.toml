@@ -1,6 +1,6 @@
 [package]
 name = "xsnap"
-version = "1.2.1"
+version = "1.2.2"
 description = "Xsnap — 跨平台截图工具：框选、标注、OCR 文字提取、翻译与贴图"
 authors = ["HunterXing"]
 edition = "2021"
@@ -32,8 +32,21 @@ base64 = "0.22"
 chrono = "0.4"
 mouse_position = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
-enigo = "0.6.1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 gif = "0.14.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Media_Ocr",
+    "Graphics_Imaging",
+    "Storage",
+    "Storage_Streams",
+    "Globalization",
+    "Win32_System_Com",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+enigo = "0.6.1"
 
 [profile.release]
 panic = "abort"
