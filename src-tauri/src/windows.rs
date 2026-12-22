@@ -1,5 +1,5 @@
 use crate::AppState;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// 打开（或聚焦）设置窗口。
@@ -105,6 +105,148 @@ pub fn get_donate_images() -> serde_json::Value {
         "alipay": format!("data:image/png;base64,{alipay}"),
         "wechat": format!("data:image/png;base64,{wechat}")
     })
+}
+
+// ---------------------------------------------------------------------------
+// 捕获控制栏（长截图 / 录屏）与长截图结果窗口
+// ---------------------------------------------------------------------------
+
+/// 捕获控制栏状态（供 bar.html 读取）。
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BarState {
+    pub mode: String,
+    pub started_at_ms: u64,
+    pub segments: u32,
+    pub height: u32,
+    pub done: Option<serde_json::Value>,
+}
+
+/// 把控制栏放在选区外、且仍处于屏幕内的位置。
+fn bar_position(bounds: &crate::Bounds, width: f64, height: f64) -> (f64, f64) {
+    let displays = crate::overlay::collect_displays();
+    let cx = bounds.x + bounds.width as i32 / 2;
+    let cy = bounds.y + bounds.height as i32 / 2;
+    let disp = displays
+        .iter()
+        .find(|d| {
+            cx >= d.x
+                && cx < d.x + d.width as i32
+                && cy >= d.y
+                && cy < d.y + d.height as i32
+        })
+        .or_else(|| displays.first());
+    let (dx, dy, dw, dh) = match disp {
+        Some(d) => (d.x as f64, d.y as f64, d.width as f64, d.height as f64),
+        None => (0.0, 0.0, 1920.0, 1080.0),
+    };
+    let bx = bounds.x as f64;
+    let by = bounds.y as f64;
+    let bw = bounds.width as f64;
+    let bh = bounds.height as f64;
+
+    let clamp_x = |x: f64| x.max(dx + 6.0).min((dx + dw - width - 6.0).max(dx + 6.0));
+
+    // 1) 选区下方
+    if by + bh + 12.0 + height <= dy + dh - 4.0 {
+        return (clamp_x(bx + bw / 2.0 - width / 2.0), by + bh + 12.0);
+    }
+    // 2) 选区上方
+    if by - 12.0 - height >= dy + 4.0 {
+        return (clamp_x(bx + bw / 2.0 - width / 2.0), by - 12.0 - height);
+    }
+    // 3) 右侧
+    if bx + bw + 12.0 + width <= dx + dw - 4.0 {
+        let y = (by + bh / 2.0 - height / 2.0)
+            .max(dy + 6.0)
+            .min(dy + dh - height - 6.0);
+        return (bx + bw + 12.0, y);
+    }
+    // 4) 左侧
+    if bx - 12.0 - width >= dx + 4.0 {
+        let y = (by + bh / 2.0 - height / 2.0)
+            .max(dy + 6.0)
+            .min(dy + dh - height - 6.0);
+        return (bx - 12.0 - width, y);
+    }
+    // 5) 无外部空间：放在屏幕底部居中（会落在选区内部，属极端情形）
+    (clamp_x(bx + bw / 2.0 - width / 2.0), dy + dh - height - 10.0)
+}
+
+/// 创建捕获控制栏窗口（长截图进度 / 录屏计时）。
+pub fn show_capture_bar(
+    app: &AppHandle,
+    bounds: &crate::Bounds,
+    width: f64,
+) -> Result<(), String> {
+    let height = 48.0;
+    let (x, y) = bar_position(bounds, width, height);
+    if let Some(existing) = app.get_webview_window("capture-bar") {
+        let _ = existing.destroy();
+    }
+    let window = WebviewWindowBuilder::new(app, "capture-bar", WebviewUrl::App("bar.html".into()))
+        .title("Xsnap 控制栏")
+        .inner_size(width, height)
+        .min_inner_size(width, height)
+        .position(x, y)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .shadow(false)
+        .transparent(true)
+        .build()
+        .map_err(|err| format!("创建控制栏失败: {err}"))?;
+    // 显式再设一次尺寸（部分 Linux 环境初始 inner_size 会被内容最小高度撑大）。
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    Ok(())
+}
+
+/// 创建长截图结果窗口。
+pub fn show_longcap_result(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("longcap-result") {
+        let _ = window.destroy();
+    }
+    if let Err(err) = WebviewWindowBuilder::new(
+        app,
+        "longcap-result",
+        WebviewUrl::App("longcap.html".into()),
+    )
+    .title("Xsnap 长截图")
+    .inner_size(560.0, 720.0)
+    .min_inner_size(380.0, 320.0)
+    .center()
+    .build()
+    {
+        eprintln!("[xsnap] 创建长截图结果窗口失败: {err}");
+    }
+}
+
+/// 控制栏读取状态。
+#[tauri::command]
+pub fn bar_get_state(state: tauri::State<AppState>) -> BarState {
+    state.bar.lock().unwrap().clone()
+}
+
+/// 关闭控制栏并清理状态。
+#[tauri::command]
+pub fn bar_close(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("capture-bar") {
+        let _ = window.destroy();
+    }
+    let state = app.state::<AppState>();
+    if state.recording.lock().unwrap().is_none() {
+        *state.bar.lock().unwrap() = BarState::default();
+    }
+}
+
+/// 在文件管理器中显示文件。
+#[tauri::command]
+pub fn open_in_folder(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .reveal_item_in_dir(std::path::Path::new(&path))
+        .map_err(|err| err.to_string())
 }
 
 /// 系统托盘：左键打开设置，右键菜单提供截图/设置/赞赏/检查更新/退出。

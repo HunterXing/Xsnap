@@ -2380,6 +2380,30 @@ async function setupSelectMode(): Promise<void> {
     }
   }
 
+  /** 执行滚动长截图：把选区交给 Rust 侧模拟滚动并拼接长图。 */
+  async function handleLongCapture(): Promise<void> {
+    if (!selection) return
+    try {
+      const bounds = currentBounds()
+      await ztools.startLongCapture(bounds)
+      await finishSession()
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '长截图失败')
+    }
+  }
+
+  /** 执行区域录屏：把选区交给 Rust 侧录制。 */
+  async function handleRecord(): Promise<void> {
+    if (!selection) return
+    try {
+      const bounds = currentBounds()
+      await ztools.startRecording(bounds)
+      await finishSession()
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '录屏失败')
+    }
+  }
+
   /** 执行文字提取并展示结果面板。 */
   async function handleOcr(): Promise<void> {
     if (!selection || ocrLoading || translateLoading) return
@@ -2614,6 +2638,12 @@ async function setupSelectMode(): Promise<void> {
   el('btn-translate').addEventListener('click', () => {
     void handleTranslate()
   })
+  el('btn-longcap').addEventListener('click', () => {
+    void handleLongCapture()
+  })
+  el('btn-record').addEventListener('click', () => {
+    void handleRecord()
+  })
   el('ocr-close').addEventListener('click', () => closeOcrPanel())
   el('translate-close').addEventListener('click', () => closeTranslatePanel())
   ocrCopy.addEventListener('click', async () => {
@@ -2748,6 +2778,16 @@ async function setupSelectMode(): Promise<void> {
     if (tool) {
       event.preventDefault()
       selectTool(tool)
+      return
+    }
+    if (event.key.toLowerCase() === 'c') {
+      event.preventDefault()
+      void handleLongCapture()
+      return
+    }
+    if (event.key.toLowerCase() === 'v') {
+      event.preventDefault()
+      void handleRecord()
       return
     }
     const colorIndex = Number(event.key)

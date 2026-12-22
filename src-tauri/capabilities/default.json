@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Xsnap 窗口默认权限",
-  "windows": ["settings", "donate", "overlay-*", "pin-*"],
+  "windows": ["settings", "donate", "overlay-*", "pin-*", "capture-bar", "longcap-result"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

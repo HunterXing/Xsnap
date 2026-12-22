@@ -171,6 +171,16 @@
       return invoke('create_pin', { dataUrl: String(dataURL), bounds: bounds })
     },
 
+    /** 启动滚动长截图（bounds 为选区屏幕逻辑坐标）。 */
+    startLongCapture: function (bounds) {
+      return invoke('longcap_start', { bounds: bounds })
+    },
+
+    /** 启动区域录屏（bounds 为选区屏幕逻辑坐标）。 */
+    startRecording: function (bounds) {
+      return invoke('record_start', { bounds: bounds })
+    },
+
     dbStorage: {
       getItem: function (key) {
         var db = window.__xsnapDb

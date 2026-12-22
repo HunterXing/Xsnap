@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Xsnap 控制栏</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 100%;
+        padding: 0 12px 0 14px;
+        border-radius: 14px;
+        background: rgba(20, 22, 28, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+        color: #e9edf6;
+        font-size: 13px;
+      }
+      #dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #ff453a;
+        flex-shrink: 0;
+      }
+      #dot.rec {
+        animation: pulse 1.1s infinite;
+      }
+      #dot.long {
+        background: #3b82f6;
+      }
+      #dot.done {
+        background: #30d158;
+      }
+      #dot.err {
+        background: #ffb020;
+      }
+      @keyframes pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.25;
+        }
+      }
+      #label {
+        flex: 1;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      button {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
+        color: #e9edf6;
+        font-size: 12px;
+        font-family: inherit;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      button.primary {
+        background: #2f7bff;
+        border-color: transparent;
+        color: #fff;
+      }
+      button.primary:hover {
+        background: #4a8dff;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bar">
+      <span id="dot"></span>
+      <span id="label">准备中…</span>
+      <button id="open" class="hidden">打开文件夹</button>
+      <button id="stop">停止</button>
+      <button id="done" class="primary hidden">完成</button>
+    </div>
+    <script>
+      ;(function () {
+        var invoke = window.__TAURI__.core.invoke
+        var listen = window.__TAURI__.event.listen
+        var dot = document.getElementById('dot')
+        var label = document.getElementById('label')
+        var stopBtn = document.getElementById('stop')
+        var openBtn = document.getElementById('open')
+        var doneBtn = document.getElementById('done')
+        var state = null
+        var timer = null
+
+        function pad(n) {
+          return String(n).padStart(2, '0')
+        }
+
+        function renderTimer(startedAtMs) {
+          var secs = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000))
+          label.textContent = '录制中 ' + pad(Math.floor(secs / 60)) + ':' + pad(secs % 60)
+        }
+
+        function showLongcapProgress(payload) {
+          if (state) {
+            state.segments = payload.segments
+            state.height = payload.height
+          }
+          label.textContent = '长截图 · 已拼接 ' + payload.segments + ' 段'
+        }
+
+        function showDone(payload) {
+          if (timer) {
+            clearInterval(timer)
+            timer = null
+          }
+          stopBtn.classList.add('hidden')
+          doneBtn.classList.remove('hidden')
+          if (payload && payload.error) {
+            dot.className = 'err'
+            label.textContent = '失败：' + payload.error
+          } else if (payload && payload.path) {
+            dot.className = 'done'
+            var name = String(payload.path).split(/[\\/]/).pop()
+            label.textContent = '已保存 ' + name
+            openBtn.classList.remove('hidden')
+            openBtn.dataset.path = payload.path
+          } else {
+            dot.className = 'done'
+            label.textContent = '已完成'
+          }
+        }
+
+        function init() {
+          // 某些 Linux 环境（无窗口管理器/GTK 最小高度）会把初始 inner_size 的高度放大，这里强制收窄。
+          try {
+            var LogicalSize = window.__TAURI__.window.LogicalSize
+            var thisWin = window.__TAURI__.window.getCurrentWindow()
+            thisWin.setSize(new LogicalSize(window.innerWidth || 300, 48))
+          } catch (error) {
+            console.warn('[xsnap] 调整控制栏尺寸失败:', error)
+          }
+          Promise.resolve()
+            .then(function () {
+              return invoke('bar_get_state')
+            })
+            .then(function (value) {
+              state = value || { mode: '' }
+              if (state.done) {
+                showDone(state.done)
+                return
+              }
+              if (state.mode === 'record') {
+                dot.className = 'rec'
+                renderTimer(state.startedAtMs)
+                timer = setInterval(function () {
+                  renderTimer(state.startedAtMs)
+                }, 500)
+              } else if (state.mode === 'longcap') {
+                dot.className = 'long'
+                label.textContent = '长截图 · 已拼接 ' + (state.segments || 1) + ' 段'
+              }
+            })
+            .catch(function (error) {
+              label.textContent = '状态读取失败'
+              console.warn('[xsnap] bar_get_state 失败:', error)
+            })
+
+          stopBtn.addEventListener('click', function () {
+            stopBtn.disabled = true
+            var mode = state && state.mode
+            if (mode === 'record') {
+              label.textContent = '正在保存…'
+              dot.className = ''
+              invoke('record_stop').catch(function () {})
+            } else {
+              label.textContent = '正在完成…'
+              dot.className = ''
+              invoke('longcap_stop').catch(function () {})
+            }
+          })
+          openBtn.addEventListener('click', function () {
+            if (openBtn.dataset.path) {
+              invoke('open_in_folder', { path: openBtn.dataset.path }).catch(function () {})
+            }
+          })
+          doneBtn.addEventListener('click', function () {
+            invoke('bar_close').catch(function () {})
+          })
+        }
+
+        listen('xsnap:longcap-progress', function (event) {
+          showLongcapProgress(event.payload)
+        })
+        listen('xsnap:capture-bar-done', function (event) {
+          showDone(event.payload)
+        })
+        init()
+      })()
+    </script>
+  </body>
+</html>

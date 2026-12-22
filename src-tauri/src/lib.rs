@@ -1,5 +1,7 @@
+mod longcap;
 mod ocr;
 mod overlay;
+mod record;
 mod settings;
 mod windows;
 
@@ -8,8 +10,39 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+/// 选区（逻辑 DIP 屏幕坐标）。
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 当前 Unix 毫秒时间戳。
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 默认保存目录：优先用设置里的 saveDir，否则系统图片目录。
+pub fn default_save_dir(app: &AppHandle) -> std::path::PathBuf {
+    if let Some(state) = app.try_state::<AppState>() {
+        let custom = state.settings.lock().unwrap().save_dir.clone();
+        if !custom.is_empty() {
+            return std::path::PathBuf::from(custom);
+        }
+    }
+    app.path()
+        .picture_dir()
+        .or_else(|_| app.path().home_dir())
+        .unwrap_or_default()
+}
 
 /// 全局应用状态。
 pub struct AppState {
@@ -22,6 +55,14 @@ pub struct AppState {
     pub quitting: AtomicBool,
     /// 常驻剪贴板实例：X11 下需持有所有权才能让其他程序读取到内容。
     pub clipboard: Mutex<Option<arboard::Clipboard>>,
+    /// 捕获控制栏状态（长截图进度 / 录屏计时）。
+    pub bar: Mutex<windows::BarState>,
+    /// 进行中的长截图任务（取消标志）。
+    pub longcap_running: Mutex<Option<Arc<AtomicBool>>>,
+    /// 最近一次长截图结果。
+    pub longcap_result: Mutex<Option<longcap::LongcapResult>>,
+    /// 进行中的录屏任务。
+    pub recording: Mutex<Option<record::RecordingHandle>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -210,12 +251,12 @@ fn copy_text(state: State<AppState>, text: String) -> Result<bool, String> {
     Ok(true)
 }
 
-#[tauri::command]
-fn copy_image(state: State<AppState>, data_url: String) -> Result<bool, String> {
+/// 把 data URL 图片写入系统剪贴板（供截图复制与长截图复制共用）。
+pub fn set_clipboard_image(state: &AppState, data_url: &str) -> Result<bool, String> {
     let encoded = data_url
         .split_once(',')
         .map(|(_, payload)| payload)
-        .unwrap_or(&data_url);
+        .unwrap_or(data_url);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
         .map_err(|err| format!("图片 data URL 解码失败: {err}"))?;
@@ -237,6 +278,11 @@ fn copy_image(state: State<AppState>, data_url: String) -> Result<bool, String> 
         })
         .map_err(|err| err.to_string())?;
     Ok(true)
+}
+
+#[tauri::command]
+fn copy_image(state: State<AppState>, data_url: String) -> Result<bool, String> {
+    set_clipboard_image(&state, &data_url)
 }
 
 #[tauri::command]
@@ -531,6 +577,10 @@ pub fn run() {
                 pin_counter: AtomicU64::new(0),
                 quitting: AtomicBool::new(false),
                 clipboard: Mutex::new(None),
+                bar: Mutex::new(windows::BarState::default()),
+                longcap_running: Mutex::new(None),
+                longcap_result: Mutex::new(None),
+                recording: Mutex::new(None),
             };
             app.manage(state);
 
@@ -600,6 +650,16 @@ pub fn run() {
             windows::create_pin,
             windows::pin_get_image,
             windows::get_donate_images,
+            windows::bar_get_state,
+            windows::bar_close,
+            windows::open_in_folder,
+            longcap::longcap_start,
+            longcap::longcap_stop,
+            longcap::longcap_get_result,
+            longcap::longcap_copy,
+            longcap::longcap_save,
+            record::record_start,
+            record::record_stop,
         ])
         .build(tauri::generate_context!())
         .expect("启动 Xsnap 失败")
