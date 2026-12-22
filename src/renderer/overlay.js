@@ -306,6 +306,19 @@ async function setupSelectMode() {
         'text',
         'number'
     ];
+    /** 工具快捷键（与工具栏 tooltip 中的字母一致）。 */
+    const TOOL_SHORTCUTS = {
+        r: 'rect',
+        o: 'ellipse',
+        l: 'line',
+        a: 'arrow',
+        p: 'pen',
+        m: 'mosaic',
+        t: 'text',
+        n: 'number'
+    };
+    /** 色板中 6 个色点的键盘序号（1–6）。 */
+    const COLOR_COUNT = 6;
     const HANDLE_ORDER = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
     const HANDLE_SIZE = 8;
     /** 显示短时提示。 */
@@ -1329,10 +1342,19 @@ async function setupSelectMode() {
     function clampPoint(point) {
         return { x: clamp(point.x, 0, unionWidth), y: clamp(point.y, 0, unionHeight) };
     }
-    /** 用屏幕坐标生成合法选区（限制在联合区域内）。 */
-    function selectionFromPoints(a, b) {
+    /** 用屏幕坐标生成合法选区（限制在联合区域内）；square=true 时约束为正方形（Shift）。 */
+    function selectionFromPoints(a, b, square = false) {
         const pa = clampPoint(a);
-        const pb = clampPoint(b);
+        let pb = clampPoint(b);
+        if (square) {
+            const dx = pb.x - pa.x;
+            const dy = pb.y - pa.y;
+            const signX = dx >= 0 ? 1 : -1;
+            const signY = dy >= 0 ? 1 : -1;
+            const maxSize = Math.min(signX > 0 ? unionWidth - pa.x : pa.x, signY > 0 ? unionHeight - pa.y : pa.y);
+            const size = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), maxSize);
+            pb = { x: pa.x + signX * size, y: pa.y + signY * size };
+        }
         const rect = normalizeRect(pa, pb);
         return rect;
     }
@@ -1534,7 +1556,7 @@ async function setupSelectMode() {
         if (mode === 'selecting') {
             if (!dragStart)
                 return;
-            selection = selectionFromPoints(dragStart, point);
+            selection = selectionFromPoints(dragStart, point, event.shiftKey);
             scheduleRender();
             return;
         }
@@ -1654,7 +1676,18 @@ async function setupSelectMode() {
                 case 'rect':
                 case 'ellipse':
                 case 'mosaic': {
-                    const rect = normalizeRect(drawStartLocal, clampedLocal);
+                    let end = clampedLocal;
+                    if (event.shiftKey) {
+                        // Shift 约束为正方形 / 正圆。
+                        const dx = end.x - drawStartLocal.x;
+                        const dy = end.y - drawStartLocal.y;
+                        const size = Math.max(Math.abs(dx), Math.abs(dy));
+                        end = {
+                            x: clamp(drawStartLocal.x + (dx >= 0 ? size : -size), 0, selection.width),
+                            y: clamp(drawStartLocal.y + (dy >= 0 ? size : -size), 0, selection.height)
+                        };
+                    }
+                    const rect = normalizeRect(drawStartLocal, end);
                     currentAnnotation.x = rect.x;
                     currentAnnotation.y = rect.y;
                     currentAnnotation.width = rect.width;
@@ -1663,8 +1696,20 @@ async function setupSelectMode() {
                 }
                 case 'line':
                 case 'arrow': {
-                    currentAnnotation.x2 = clampedLocal.x;
-                    currentAnnotation.y2 = clampedLocal.y;
+                    let endX = clampedLocal.x;
+                    let endY = clampedLocal.y;
+                    if (event.shiftKey) {
+                        // Shift 吸附到 45° 的整数倍。
+                        const dx = endX - drawStartLocal.x;
+                        const dy = endY - drawStartLocal.y;
+                        const length = Math.hypot(dx, dy);
+                        const step = Math.PI / 4;
+                        const angle = Math.round(Math.atan2(dy, dx) / step) * step;
+                        endX = clamp(drawStartLocal.x + Math.cos(angle) * length, 0, selection.width);
+                        endY = clamp(drawStartLocal.y + Math.sin(angle) * length, 0, selection.height);
+                    }
+                    currentAnnotation.x2 = endX;
+                    currentAnnotation.y2 = endY;
                     break;
                 }
                 case 'pen': {
@@ -1678,7 +1723,7 @@ async function setupSelectMode() {
         }
     }
     /** 鼠标/触摸抬起，完成当前交互。 */
-    function onPointerUp() {
+    function onPointerUp(event) {
         if (mode === 'selecting') {
             // 单击（位移很小）且存在 hover 候选：直接选中智能识别到的窗口/弹窗。
             const movedPx = dragStart && lastPointer
@@ -1710,7 +1755,7 @@ async function setupSelectMode() {
             pendingHoverRect = null;
             if (dragStart) {
                 // 使用抬起前的实际指针位置重新归一化，兼容向左/向上拖拽。
-                selection = selectionFromPoints(dragStart, lastPointer ?? dragStart);
+                selection = selectionFromPoints(dragStart, lastPointer ?? dragStart, Boolean(event?.shiftKey));
             }
             if (!selection || selection.width < 4 || selection.height < 4) {
                 selection = null;
@@ -2215,17 +2260,25 @@ async function setupSelectMode() {
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    /**
+     * 切换标注工具（工具栏按钮与键盘快捷键共用）：再次点按同一工具则取消。
+     * @param tool 工具类型。
+     * @returns 无返回值。
+     */
+    function selectTool(tool) {
+        if (editingTextAnnotation)
+            commitInlineText(true);
+        activeTool = activeTool === tool ? null : tool;
+        selectedAnnotation = null;
+        render();
+    }
     for (const button of Array.from(toolbar.querySelectorAll('[data-tool]'))) {
         button.addEventListener('mousedown', (event) => event.preventDefault());
         button.addEventListener('click', () => {
             const tool = button.dataset.tool;
             if (!tool || !SHAPE_TYPES.includes(tool))
                 return;
-            if (editingTextAnnotation)
-                commitInlineText(true);
-            activeTool = activeTool === tool ? null : tool;
-            selectedAnnotation = null;
-            render();
+            selectTool(tool);
         });
     }
     for (const dot of Array.from(palette.querySelectorAll('.color-dot'))) {
@@ -2426,6 +2479,54 @@ async function setupSelectMode() {
                 el('btn-redo').click();
             else
                 el('btn-undo').click();
+            return;
+        }
+        const mod = event.ctrlKey || event.metaKey;
+        if (mod && !event.altKey) {
+            const key = event.key.toLowerCase();
+            if (key === 'c' &&
+                selection &&
+                ocrPanel.classList.contains('hidden') &&
+                translatePanel.classList.contains('hidden')) {
+                event.preventDefault();
+                void handleCopy();
+                return;
+            }
+            if (key === 's' && selection) {
+                event.preventDefault();
+                void handleSave();
+                return;
+            }
+            return;
+        }
+        if (event.altKey)
+            return;
+        if ((event.key === 'Delete' || event.key === 'Backspace') &&
+            selectedAnnotation &&
+            !editingTextAnnotation) {
+            event.preventDefault();
+            pushUndoSnapshot();
+            annotations = annotations.filter((item) => item !== selectedAnnotation);
+            selectedAnnotation = null;
+            render();
+            return;
+        }
+        if (!selection)
+            return;
+        // 工具快捷键与工具栏 tooltip 一致：R/O/L/A/P/M/T/N 切换工具，1–6 切换颜色。
+        const tool = TOOL_SHORTCUTS[event.key.toLowerCase()];
+        if (tool) {
+            event.preventDefault();
+            selectTool(tool);
+            return;
+        }
+        const colorIndex = Number(event.key);
+        if (Number.isInteger(colorIndex) && colorIndex >= 1 && colorIndex <= COLOR_COUNT) {
+            const dot = palette.querySelectorAll('.color-dot')[colorIndex - 1];
+            if (dot) {
+                event.preventDefault();
+                dot.click();
+            }
         }
     });
     // 首帧渲染完成后通知 Rust 显示窗口。
