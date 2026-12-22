@@ -1,6 +1,6 @@
 # Xsnap
 
-跨平台截图工具：**框选标注 · 智能选区 · OCR 文字提取 · 快捷翻译 · 贴图置顶**，基于 **Rust + Tauri 2** 构建，开源免费（MIT）。
+跨平台截图工具：**框选标注 · 滚动长截图 · 区域录屏 · 智能选区 · OCR 文字提取 · 快捷翻译 · 贴图置顶**，基于 **Rust + Tauri 2** 构建，开源免费（MIT）。
 
 官网：<https://xsnap.fibona.cn> · 下载：<https://github.com/HunterXing/Xsnap/releases/latest>
 
@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-- **区域截图**：默认快捷键 `Ctrl/Cmd + Shift + X`（设置页可修改），支持多显示器、HiDPI。
+- **区域截图**：默认快捷键 `Ctrl/Cmd + Shift + X`（设置页可自定义：点击快捷键框后直接按下新组合键，注册失败会自动回滚旧键），支持多显示器、HiDPI。
 - **智能选区**：鼠标悬停自动识别窗口 / 弹窗 / 控件边界，`Tab` 切换候选，拖动自由框选。
 - **标注工具**：矩形、椭圆、直线、箭头、画笔、马赛克、文字、序号；支持撤销 / 重做、颜色与粗细、文字字号。快捷键 `R/O/L/A/P/M/T/N` 切换工具、`1–6` 选色、`Delete` 删除选中标注；按住 `Shift` 约束正方形 / 正圆，直线与箭头吸附 45°。
 - **操作快捷键**：`Enter` 或 `Ctrl/Cmd+C` 复制，`Ctrl/Cmd+S` 保存。
@@ -18,7 +18,7 @@
 - **快捷翻译**：选区 OCR 后按规则翻译（必应免费源开箱即用；支持有道智云 AppKey/AppSecret）。
 - **贴图置顶**：把选区钉在桌面最上层，可拖动、滚轮缩放（25%–400%）、`Ctrl/Cmd+C` 复制，按 `Esc` 关闭。
 - **复制 / 保存**：复制到剪贴板或保存为 PNG（可配置默认保存目录）。
-- **设置页**：快捷键、开机自启、保存目录、OCR 语言、翻译源与规则、自动更新。
+- **设置页**：快捷键（可自定义）、开机自启、保存目录、OCR 语言、翻译源与规则、自动更新。
 - **赞赏页**：支付宝 / 微信收款码（用户自愿打赏）。
 - **系统托盘**：左键打开设置，右键菜单提供截图 / 设置 / 赞赏 / 检查更新 / 退出。
 - **自动更新**：签名校验 + GitHub Releases 更新源。
@@ -79,13 +79,16 @@ npm run tauri build
 
 ```
 xsnap/
-├── src/renderer/          # 前端页面（overlay 覆盖层 / settings 设置 / donate 赞赏 / pin 贴图）
+├── src/renderer/          # 前端页面（overlay 覆盖层 / settings 设置 / donate 赞赏 / pin 贴图 / longcap 长截图结果 / bar 悬浮控制条）
 │   ├── overlay.ts         # 覆盖层主逻辑（框选、标注、OCR、翻译、贴图）
+│   ├── longcap.html       # 滚动长截图结果页（复制 / 保存 PNG）
 │   ├── ztools-bridge.js   # window.ztools 兼容层（Tauri invoke）
 │   ├── xsnap-bridge.js    # 设置页 API 桥接
 │   └── translate-core.js  # 翻译核心（必应 / 有道）
 ├── src-tauri/             # Rust 后端（Tauri 2）
 │   ├── src/overlay.rs     # 屏幕捕获、覆盖层窗口生命周期
+│   ├── src/longcap.rs     # 滚动长截图（自动滚动 + 重叠帧拼接）
+│   ├── src/record.rs      # 区域录屏（ffmpeg → MP4 / 无 ffmpeg 退化 GIF）
 │   ├── src/ocr.rs         # OCR（macOS Vision / tesseract）
 │   ├── src/windows.rs     # 设置 / 赞赏 / 贴图窗口、系统托盘
 │   ├── src/settings.rs    # 设置与键值存储
@@ -98,7 +101,7 @@ xsnap/
 ## 说明
 
 - 设置文件位于系统应用配置目录（Linux: `~/.config/cn.fibona.xsnap/`，macOS: `~/Library/Application Support/cn.fibona.xsnap/`，Windows: `%APPDATA%\cn.fibona.xsnap\`）。
-- 赞赏页收款码图片在 `resources/donate/alipay.png`、`resources/donate/wechat.png`，替换为实际图片后重新构建即可。
+- 赞赏页收款码图片在 `resources/donate/alipay.png`、`resources/donate/wechat.png`（当前为作者真实支付宝 / 微信收款码；自行构建时替换为自己的图片重新构建即可）。
 - 翻译功能中「必应免费」来源为非官方公开接口，可能受网络或服务改版影响；可切换为有道智云官方 API。
 
 ## 许可
