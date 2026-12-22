@@ -1,0 +1,50 @@
+name: 缺陷报告 (Bug)
+description: 某功能坏了、报错或结果不符合预期
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！信息填得越全，定位越快。
+  - type: input
+    id: version
+    attributes:
+      label: Xsnap 版本
+      description: 设置页左下角显示的版本号
+      placeholder: v1.2.1
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统与架构
+      options:
+        - Windows x64
+        - Windows arm64
+        - macOS arm64 (Apple Silicon)
+        - macOS x64 (Intel)
+        - Linux x64 (AppImage)
+        - Linux x64 (deb)
+        - Linux arm64
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 实际现象、报错信息、日志或截图
+      placeholder: 例如：按 Ctrl+Shift+X 唤出覆盖层后框选，保存的 PNG 是空白
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动 Xsnap
+        2. 按 ...
+        3. ...
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      placeholder: 你原本期望看到什么
