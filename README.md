@@ -34,6 +34,7 @@
 | Linux | x64 | [Xsnap-Linux-x64.AppImage](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-x64.AppImage) / [.deb](https://github.com/HunterXing/Xsnap/releases/latest/download/Xsnap-Linux-x64.deb) |
 | Linux | arm64 | 暂未提供（后续版本补齐） |
 
+> **macOS 首次打开提示「无法打开 / 无法验证开发者」**：Xsnap 未做 Apple 开发者公证，下载的 App 会带上系统隔离属性（quarantine），Gatekeeper 会直接拦截。右键点 App → 打开；若仍被拦，在终端执行 `xattr -dr com.apple.quarantine /Applications/Xsnap.app` 后再打开（仅首次需要）。
 > macOS 首次截图需在「系统设置 → 隐私与安全性 → 屏幕录制」中授权 Xsnap；使用滚动长截图需另外在「辅助功能」中授权（用于模拟滚轮）。录屏优先调用系统 `ffmpeg`（含 libx264）输出 MP4，没有则自动输出 GIF。
 > Linux 下 OCR 需要安装 `tesseract-ocr`（中文语言包 `tesseract-ocr-chi-sim`）。
 
