@@ -284,33 +284,36 @@ fn capture_session_data() -> Option<CaptureSession> {
             return None;
         }
     };
-    let mut displays: Vec<SessionDisplay> = Vec::new();
-    let mut images: HashMap<String, String> = HashMap::new();
-    let mut labels: Vec<String> = Vec::new();
+    // 保留全部显示器用于 overlay-<index> → monitors[index] 的映射与后续坐标换算。
+    let mut entries: Vec<(SessionDisplay, &xcap::Monitor)> = Vec::new();
     for (index, monitor) in monitors.iter().enumerate() {
-        let Some(display) = display_from_monitor(monitor, index) else {
-            continue;
-        };
-        match capture_to_data_url(monitor) {
-            Ok(data_url) => {
-                let label = format!("overlay-{}", displays.len());
-                images.insert(display.id.clone(), data_url);
-                displays.push(display);
-                labels.push(label);
-            }
-            Err(err) => eprintln!("[xsnap] 捕获显示器 {index} 失败: {err}"),
+        if let Some(display) = display_from_monitor(monitor, index) {
+            entries.push((display, monitor));
         }
     }
-    if displays.is_empty() {
+    if entries.is_empty() {
         return None;
     }
+    let displays: Vec<SessionDisplay> = entries.iter().map(|(display, _)| display.clone()).collect();
+    // 只覆盖鼠标所在的那块屏幕：只捕获该显示器画面，也只显示该显示器对应的覆盖层。
     let focus_index = cursor_display_index(&displays);
-    let focus_label = labels.get(focus_index).cloned();
+    let (selected_display, selected_monitor) = &entries[focus_index];
+    let data_url = match capture_to_data_url(selected_monitor) {
+        Ok(data_url) => data_url,
+        Err(err) => {
+            eprintln!("[xsnap] 捕获显示器 {focus_index} 失败: {err}");
+            return None;
+        }
+    };
+    let mut images: HashMap<String, String> = HashMap::new();
+    images.insert(selected_display.id.clone(), data_url);
+    let label = format!("overlay-{focus_index}");
+    let labels = vec![label.clone()];
     Some(CaptureSession {
         displays,
         images,
         labels,
-        focus_label,
+        focus_label: Some(label),
     })
 }
 
@@ -346,15 +349,15 @@ fn apply_overlay_geometry(window: &tauri::WebviewWindow, display: &SessionDispla
 /// 省去 Windows 上最耗时的 WebView2 窗口创建/初始化（约 250ms）。
 fn create_overlay_windows(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let displays = {
+    let (displays, labels) = {
         let guard = state.session.lock().unwrap();
         match guard.as_ref() {
-            Some(session) => session.displays.clone(),
+            Some(session) => (session.displays.clone(), session.labels.clone()),
             None => return,
         }
     };
     let desired = displays.len();
-    // 显示器数量减少/顺序变化时销毁多余的覆盖层窗口。
+    // 显示器数量减少/顺序变化时销毁越界的覆盖层窗口；其它显示器的预热窗口保持隐藏待复用。
     for (label, window) in app.webview_windows() {
         if let Some(rest) = label.strip_prefix("overlay-") {
             let stale = rest.parse::<usize>().map(|index| index >= desired).unwrap_or(true);
@@ -363,8 +366,18 @@ fn create_overlay_windows(app: &AppHandle) {
             }
         }
     }
-    for (index, display) in displays.iter().enumerate() {
-        let label = format!("overlay-{index}");
+    // 只处理本次会话选中的显示器（鼠标所在屏幕），其余屏幕不显示遮罩。
+    for label in labels {
+        let Some(index) = label
+            .strip_prefix("overlay-")
+            .and_then(|rest| rest.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let Some(display) = displays.get(index) else {
+            eprintln!("[xsnap] 覆盖层 {label} 对应的显示器索引 {index} 无效");
+            continue;
+        };
         if let Some(existing) = app.get_webview_window(&label) {
             // 复用隐藏的覆盖层窗口：先摆正几何，再 reload 页面以清空旧选区/标注/画布状态。
             let _ = existing.hide();
