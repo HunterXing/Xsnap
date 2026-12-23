@@ -84,13 +84,11 @@ pub fn show_donate(app: &AppHandle) {
         .inner_size(640.0, 560.0)
         .resizable(false)
         .center()
-        .visible(false)
         .build()
     {
         Ok(window) => {
             #[cfg(target_os = "windows")]
             crate::overlay::disable_window_transitions(&window);
-            let _ = window.show();
             let _ = window.set_focus();
         }
         Err(err) => eprintln!("[xsnap] 创建赞赏窗口失败: {err}"),

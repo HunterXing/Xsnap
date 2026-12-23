@@ -234,7 +234,9 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_donate(app: AppHandle) {
+async fn open_donate(app: AppHandle) {
+    // 异步命令在 worker 线程执行，避免在主线程 IPC 回调里同步创建 WebView2 窗口
+    // 导致新窗口页面无法完成加载（Windows 上会显示白屏）。
     windows::show_donate(&app);
 }
 
