@@ -290,6 +290,8 @@ async function setupSelectMode() {
     let ocrCacheKey = '';
     let ocrCacheText = '';
     let rafId = null;
+    /** 覆盖层心跳定时器（结束截图后停止，隐藏复用页面不再产生后台 IPC）。 */
+    let heartbeatTimer = null;
     /** 最近一次写入画布的鼠标光标，避免 pointermove 高频重复写样式。 */
     let lastCanvasCursor = '';
     let toolbarMetricsKey = '';
@@ -2143,6 +2145,38 @@ async function setupSelectMode() {
         catch {
             /* 忽略关闭异常 */
         }
+        // 窗口已被隐藏保留（供下一次截图复用）：停止心跳，并延迟释放大画布/解码缓存，
+        // 避免隐藏页面持续占用几十 MB 的 canvas 后备存储；若很快复用会直接 reload 卸载页面。
+        if (heartbeatTimer) {
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
+        }
+        setTimeout(() => {
+            try {
+                if (rafId !== null) {
+                    cancelAnimationFrame(rafId);
+                    rafId = null;
+                }
+                canvas.width = 0;
+                canvas.height = 0;
+                fullCanvas.width = 0;
+                fullCanvas.height = 0;
+                dimCanvas.width = 0;
+                dimCanvas.height = 0;
+                if (baseCropCanvas) {
+                    baseCropCanvas.width = 0;
+                    baseCropCanvas.height = 0;
+                    baseCropCanvas = null;
+                }
+                baseCropDataUrl = '';
+                baseCropDataUrlKey = '';
+                ocrCacheKey = '';
+                ocrCacheText = '';
+            }
+            catch {
+                /* 忽略释放异常 */
+            }
+        }, 400);
     }
     /** 执行复制并关闭覆盖层。 */
     async function handleCopy() {
@@ -2306,6 +2340,11 @@ async function setupSelectMode() {
         translateCopy.disabled = true;
         updateChrome();
         try {
+            // 翻译设置与 OCR 无关，提前读取并预热必应会话，与 OCR 并行以缩短首字等待。
+            const settings = translateCore.loadSettings();
+            if (typeof translateCore.warmup === 'function') {
+                void translateCore.warmup(settings);
+            }
             ensureBaseCrop();
             const cacheKey = currentBaseCropKey();
             let sourceText;
@@ -2327,7 +2366,6 @@ async function setupSelectMode() {
             // 原文展示在译文上方，便于核对；翻译使用当前保存的翻译设置。
             translateSource.textContent = sourceText;
             translateStatus.textContent = '正在翻译…';
-            const settings = translateCore.loadSettings();
             const result = await translateCore.translateText(sourceText, settings);
             translateText.value = result.text || '';
             translateText.scrollTop = 0;
@@ -2707,8 +2745,8 @@ async function setupSelectMode() {
     };
     signalReady();
     // 轻量心跳：页面存活时每 500ms 通知 Rust，卡死时按 Esc 可由 Rust 兜底关闭覆盖层；
-    // 覆盖层窗口销毁后页面与定时器一起回收，无需手动清理。
-    setInterval(() => {
+    // 结束截图（finishSession）时停止；页面卸载/窗口销毁时也自动回收。
+    heartbeatTimer = setInterval(() => {
         ;
         ztools.heartbeat?.();
     }, 500);

@@ -33,6 +33,10 @@
   var LANGUAGE_LABELS = { zh: '中文', en: '英文', ja: '日文', ko: '韩文', other: '外文' }
   /** 必应网页翻译会话缓存（IG/IID/防滥用 token，约 15 分钟有效）。 */
   var bingSession = null
+  /** 正在获取中的必应会话请求（避免预热与正式翻译并发重复请求页面）。 */
+  var bingSessionPromise = null
+  /** 跨覆盖层窗口持久化的必应会话键：每次截图都会新建覆盖层页面，localStorage 可复用未过期会话。 */
+  var BING_SESSION_STORAGE_KEY = 'xsnap-bing-session-v1'
   /** 必应翻译默认站点：固定 cn.bing.com，避免 www 在部分地区 302 后 POST 被重放为 GET。 */
   var BING_URL = 'https://cn.bing.com'
   /** 必应翻译页面地址。 */
@@ -271,14 +275,83 @@
   }
 
   /**
+   * 读取持久化的必应会话（仅接受结构完整且未过期的数据）。
+   * @returns {object|null} 会话对象或 null。
+   */
+  function loadPersistedBingSession() {
+    try {
+      if (!window.localStorage) return null
+      var raw = window.localStorage.getItem(BING_SESSION_STORAGE_KEY)
+      if (!raw) return null
+      var data = JSON.parse(raw)
+      if (
+        !data ||
+        typeof data.ig !== 'string' ||
+        typeof data.iid !== 'string' ||
+        typeof data.key !== 'string' ||
+        typeof data.token !== 'string' ||
+        typeof data.origin !== 'string' ||
+        typeof data.fetchedAt !== 'number' ||
+        Date.now() - data.fetchedAt >= BING_SESSION_TTL_MS
+      ) {
+        return null
+      }
+      return data
+    } catch (error) {
+      return null
+    }
+  }
+
+  /**
+   * 持久化必应会话，供下一次截图会话复用（失败时静默忽略，不影响翻译）。
+   * @param {object} session 会话对象。
+   */
+  function savePersistedBingSession(session) {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(BING_SESSION_STORAGE_KEY, JSON.stringify(session))
+      }
+    } catch (error) {
+      /* 忽略存储不可用/配额问题 */
+    }
+  }
+
+  /**
    * 获取必应网页翻译会话（页面内嵌 IG/IID 与防滥用 token）。
    * @param {boolean} force 是否强制刷新。
    * @returns {Promise<{ig:string,iid:string,key:string,token:string,origin:string,fetchedAt:number}>} 会话信息。
    */
   async function getBingSession(force) {
+    if (!force && !bingSession) {
+      bingSession = loadPersistedBingSession()
+    }
     if (!force && bingSession && Date.now() - bingSession.fetchedAt < BING_SESSION_TTL_MS) {
       return bingSession
     }
+    if (!force && bingSessionPromise) {
+      return bingSessionPromise
+    }
+    var request = fetchBingSession()
+    if (!force) {
+      bingSessionPromise = request
+    }
+    try {
+      var session = await request
+      bingSession = session
+      savePersistedBingSession(session)
+      return session
+    } finally {
+      if (bingSessionPromise === request) {
+        bingSessionPromise = null
+      }
+    }
+  }
+
+  /**
+   * 请求必应翻译页面并解析会话信息（不做缓存/去重）。
+   * @returns {Promise<{ig:string,iid:string,key:string,token:string,origin:string,fetchedAt:number}>} 会话信息。
+   */
+  async function fetchBingSession() {
     var response = await fetchWithTimeout(
       BING_TRANSLATOR_URL,
       {
@@ -307,7 +380,7 @@
     if (!ig || !iid || !helper) {
       throw new Error('必应翻译页面解析失败（页面结构可能已更新），请稍后重试或切换为有道翻译')
     }
-    bingSession = {
+    return {
       ig: ig,
       iid: iid,
       key: helper[1],
@@ -315,7 +388,23 @@
       origin: bingOrigin(response),
       fetchedAt: Date.now()
     }
-    return bingSession
+  }
+
+  /**
+   * 预热翻译会话：在 OCR 识别期间并行获取必应会话，减少点击翻译后的等待时间。
+   * 始终 resolve（失败不抛错），真正的错误留给翻译流程提示。
+   * @param {object} [settings] 可选的设置对象；缺省读取本地保存的设置。
+   * @returns {Promise<boolean>} 是否成功预热。
+   */
+  async function warmup(settings) {
+    try {
+      var active = sanitizeSettings(settings || loadSettings())
+      if (active.provider !== 'bing') return false
+      await getBingSession(false)
+      return true
+    } catch (error) {
+      return false
+    }
   }
 
   /**
@@ -601,6 +690,7 @@
     resolveRoute: resolveRoute,
     formatRouteLabel: formatRouteLabel,
     translateText: translateText,
+    warmup: warmup,
     splitText: splitText
   }
 })()

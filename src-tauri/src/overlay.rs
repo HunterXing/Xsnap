@@ -1,7 +1,7 @@
 use crate::AppState;
 use base64::Engine;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::ImageEncoder;
+use image::{imageops, ImageEncoder, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -161,11 +161,73 @@ fn capture_to_data_url(monitor: &xcap::Monitor) -> Result<String, String> {
     ))
 }
 
+/// 截取选区（逻辑 DIP）在指定显示器画面中的对应区域。
+///
+/// 长截图/录屏每帧只需要选区范围：优先调用 xcap 的 `capture_region` 只抓选区，
+/// 在 4K/多屏下避免每次都整屏 BitBlt + 裁剪；平台坐标单位不一致或越界时回退整屏抓取再裁剪。
+pub fn capture_selection_image(
+    monitor: &xcap::Monitor,
+    display: &SessionDisplay,
+    bounds: &crate::Bounds,
+) -> Result<RgbaImage, String> {
+    // Windows：capture_region 使用显示器内物理像素；macOS：逻辑点；
+    // Linux：仅当缩放为 1 时坐标与校验范围一致（HiDPI 下回退整屏裁剪）。
+    #[cfg(target_os = "macos")]
+    let region_scale = 1.0;
+    #[cfg(target_os = "linux")]
+    let region_scale = if (display.scale_factor - 1.0).abs() < 0.01 {
+        1.0
+    } else {
+        0.0
+    };
+    #[cfg(target_os = "windows")]
+    let region_scale = if display.scale_factor.is_finite() && display.scale_factor > 0.0 {
+        display.scale_factor
+    } else {
+        1.0
+    };
+    if region_scale > 0.0 {
+        let rel_x = (((bounds.x - display.x) as f64) * region_scale).round().max(0.0) as u32;
+        let rel_y = (((bounds.y - display.y) as f64) * region_scale).round().max(0.0) as u32;
+        let rel_w = ((bounds.width as f64) * region_scale).round().max(1.0) as u32;
+        let rel_h = ((bounds.height as f64) * region_scale).round().max(1.0) as u32;
+        if let (Ok(monitor_w), Ok(monitor_h)) = (monitor.width(), monitor.height()) {
+            if monitor_w > 0 && monitor_h > 0 {
+                let crop_w = rel_w.min(monitor_w);
+                let crop_h = rel_h.min(monitor_h);
+                let crop_x = rel_x.min(monitor_w.saturating_sub(crop_w));
+                let crop_y = rel_y.min(monitor_h.saturating_sub(crop_h));
+                if let Ok(image) = monitor.capture_region(crop_x, crop_y, crop_w, crop_h) {
+                    if image.width() > 0 && image.height() > 0 {
+                        return Ok(image);
+                    }
+                }
+            }
+        }
+    }
+
+    // 回退：整屏抓取后按实际像素比例裁剪。
+    let image = monitor
+        .capture_image()
+        .map_err(|err| format!("截屏失败: {err}"))?;
+    let rx = image.width() as f64 / display.width.max(1) as f64;
+    let ry = image.height() as f64 / display.height.max(1) as f64;
+    let x = (((bounds.x - display.x) as f64) * rx).round().max(0.0) as u32;
+    let y = (((bounds.y - display.y) as f64) * ry).round().max(0.0) as u32;
+    let w = ((bounds.width as f64) * rx).round().max(1.0) as u32;
+    let h = ((bounds.height as f64) * ry).round().max(1.0) as u32;
+    let x = x.min(image.width().saturating_sub(1));
+    let y = y.min(image.height().saturating_sub(1));
+    let w = w.min(image.width() - x).max(1);
+    let h = h.min(image.height() - y).max(1);
+    Ok(imageops::crop_imm(&image, x, y, w, h).to_image())
+}
+
 /// Windows：关闭覆盖层窗口的 DWM 过渡动画。
 /// 实测不关闭时窗口虽然已 visible，但会从透明交叉淡入约 200-250ms，
 /// 用户感知的“按快捷键到覆盖层出现”明显变慢；关闭后首帧即完整暗化。
 #[cfg(target_os = "windows")]
-fn disable_window_transitions(window: &tauri::WebviewWindow) {
+pub(crate) fn disable_window_transitions(window: &tauri::WebviewWindow) {
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -252,7 +314,36 @@ fn capture_session_data() -> Option<CaptureSession> {
     })
 }
 
-/// 在 Rust 侧为每个显示器创建覆盖层窗口（不可见，等页面 ready 后再显示）。
+/// 把覆盖层窗口摆到指定显示器并匹配其物理/逻辑尺寸。
+fn apply_overlay_geometry(window: &tauri::WebviewWindow, display: &SessionDisplay) {
+    #[cfg(target_os = "windows")]
+    {
+        // Windows 上直接按物理像素精确摆放，避免混合 DPI / 多显示器时逻辑坐标换算偏移。
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            display.physical_x,
+            display.physical_y,
+        ));
+        let _ = window.set_size(tauri::PhysicalSize::new(
+            display.physical_width,
+            display.physical_height,
+        ));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window.set_position(tauri::LogicalPosition::new(
+            display.x as f64,
+            display.y as f64,
+        ));
+        let _ = window.set_size(tauri::LogicalSize::new(
+            display.width as f64,
+            display.height as f64,
+        ));
+    }
+}
+
+/// 在 Rust 侧为每个显示器准备覆盖层窗口（不可见，等页面 ready 后再显示）。
+/// 正常关闭的覆盖层窗口会被隐藏保留，下一次截图直接复用并 reload 页面，
+/// 省去 Windows 上最耗时的 WebView2 窗口创建/初始化（约 250ms）。
 fn create_overlay_windows(app: &AppHandle) {
     let state = app.state::<AppState>();
     let displays = {
@@ -262,14 +353,41 @@ fn create_overlay_windows(app: &AppHandle) {
             None => return,
         }
     };
+    let desired = displays.len();
+    // 显示器数量减少/顺序变化时销毁多余的覆盖层窗口。
+    for (label, window) in app.webview_windows() {
+        if let Some(rest) = label.strip_prefix("overlay-") {
+            let stale = rest.parse::<usize>().map(|index| index >= desired).unwrap_or(true);
+            if stale {
+                let _ = window.destroy();
+            }
+        }
+    }
     for (index, display) in displays.iter().enumerate() {
         let label = format!("overlay-{index}");
-        if app.get_webview_window(&label).is_some() {
-            // 复用前先销毁旧窗口，避免旧页面状态（或半初始化）残留导致无法退出；
-            // 销毁后继续正常创建，不能直接 continue（否则该屏没有覆盖层）。
-            if let Some(old) = app.get_webview_window(&label) {
-                let _ = old.destroy();
+        if let Some(existing) = app.get_webview_window(&label) {
+            // 复用隐藏的覆盖层窗口：先摆正几何，再 reload 页面以清空旧选区/标注/画布状态。
+            let _ = existing.hide();
+            apply_overlay_geometry(&existing, display);
+            #[cfg(target_os = "windows")]
+            disable_window_transitions(&existing);
+            // 统一导航到 overlay.html：普通复用窗口是重新加载，预热窗口（prewarm.html）是首次加载。
+            let navigated = existing
+                .url()
+                .ok()
+                .map(|mut url| {
+                    url.set_path("/overlay.html");
+                    url.set_query(None);
+                    url.set_fragment(None);
+                    existing.navigate(url).is_ok()
+                })
+                .unwrap_or(false);
+            if navigated {
+                eprintln!("[xsnap] 复用覆盖层窗口 {label}");
+                continue;
             }
+            // 导航失败：销毁后走重新创建路径（极少数异常情况）。
+            let _ = existing.destroy();
         }
         let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("overlay.html".into()))
             .title("Xsnap")
@@ -284,23 +402,52 @@ fn create_overlay_windows(app: &AppHandle) {
             .shadow(false);
         match builder.build() {
             Ok(window) => {
-                // builder 的位置/尺寸是逻辑单位；Windows 上直接按物理像素精确摆放，
-                // 避免混合 DPI / 多显示器时逻辑坐标换算导致窗口偏移或超界。
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = window.set_position(tauri::PhysicalPosition::new(
-                        display.physical_x,
-                        display.physical_y,
-                    ));
-                    let _ = window.set_size(tauri::PhysicalSize::new(
-                        display.physical_width,
-                        display.physical_height,
-                    ));
-                }
-                #[cfg(not(target_os = "windows"))]
-                let _ = &window;
+                apply_overlay_geometry(&window, display);
+                eprintln!("[xsnap] 创建覆盖层窗口 {label}");
             }
             Err(err) => eprintln!("[xsnap] 创建覆盖层 {label} 失败: {err}"),
+        }
+    }
+}
+
+/// 后台预热：按当前显示器预先创建隐藏的覆盖层窗口并加载空白页面，
+/// 初始化 WebView2 运行时；首次截图时只需导航到 overlay.html，显著缩短冷启动唤起耗时。
+pub fn prewarm_overlay_windows(app: &AppHandle) {
+    if app
+        .try_state::<AppState>()
+        .map(|state| state.session.lock().unwrap().is_some())
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let displays = collect_displays();
+    if displays.is_empty() {
+        return;
+    }
+    for (index, display) in displays.iter().enumerate() {
+        let label = format!("overlay-{index}");
+        if app.get_webview_window(&label).is_some() {
+            continue;
+        }
+        let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("prewarm.html".into()))
+            .title("Xsnap")
+            .position(display.x as f64, display.y as f64)
+            .inner_size(display.width as f64, display.height as f64)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .visible(false)
+            .shadow(false);
+        match builder.build() {
+            Ok(window) => {
+                apply_overlay_geometry(&window, display);
+                #[cfg(target_os = "windows")]
+                disable_window_transitions(&window);
+                eprintln!("[xsnap] 预热覆盖层窗口 {label}");
+            }
+            Err(err) => eprintln!("[xsnap] 预热覆盖层 {label} 失败: {err}"),
         }
     }
 }
@@ -327,6 +474,26 @@ pub fn finish_session_inner(app: &AppHandle) {
     }
 }
 
+/// 软关闭当前会话：隐藏所有覆盖层窗口但保留 WebView（供下一次截图复用），
+/// 同时清空会话数据（截图大图与窗口列表），避免隐藏窗口继续占用会话内存。
+pub fn hide_session_windows(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut labels: Vec<String> = {
+        let mut guard = state.session.lock().unwrap();
+        guard.take().map(|session| session.labels).unwrap_or_default()
+    };
+    for (label, _) in app.webview_windows() {
+        if label.starts_with("overlay-") && !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    for label in labels {
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.hide();
+        }
+    }
+}
+
 /// 带代际校验的会话清理：只有当前最新的截图请求才能关闭旧会话/窗口，
 /// 避免快速重复触发截图时旧任务把新任务的覆盖层误销毁。
 fn finish_session_for_generation(app: &AppHandle, generation: u64) {
@@ -334,7 +501,16 @@ fn finish_session_for_generation(app: &AppHandle, generation: u64) {
         .try_state::<AppState>()
         .map(|state| state.capture_generation.load(Ordering::SeqCst) == generation)
         .unwrap_or(false);
-    if current {
+    if !current {
+        return;
+    }
+    // 仅当上一轮仍有活动会话（快速重复触发/异常残留）时硬销毁全部覆盖层；
+    // 正常已软关闭的隐藏窗口保留给下一次截图直接复用。
+    let had_active_session = app
+        .try_state::<AppState>()
+        .map(|state| state.session.lock().unwrap().is_some())
+        .unwrap_or(false);
+    if had_active_session {
         finish_session_inner(app);
     }
 }
@@ -394,9 +570,9 @@ pub fn start_capture(app: &AppHandle) {
                 })
                 .await;
             }
-            // Windows 的窗口隐藏带 DWM 淡出动画，实测 180ms 仍会把半透明的设置窗口截进画面，
-            // 340ms 可确保淡出完成；未隐藏主窗口的热键截图不受此等待影响。
-            let settle_ms = if cfg!(target_os = "windows") { 340 } else { 320 };
+            // Windows：设置/赞赏窗口已禁用 DWM 过渡动画，隐藏后只需等一个合成帧（~50ms）
+            // 即可安全截图；未隐藏主窗口的热键截图不受此等待影响。
+            let settle_ms = if cfg!(target_os = "windows") { 50 } else { 320 };
             let _ = tauri::async_runtime::spawn_blocking(move || {
                 std::thread::sleep(std::time::Duration::from_millis(settle_ms));
             })
@@ -485,7 +661,7 @@ fn spawn_escape_fallback(app: AppHandle, generation: u64) {
                 Some(state) => state,
                 None => return,
             };
-        let dialog_open = state.dialog_open.load(Ordering::SeqCst);
+            let dialog_open = state.dialog_open.load(Ordering::SeqCst);
             let heartbeat_stale = {
                 let last = state.overlay_heartbeat_ms.load(Ordering::SeqCst);
                 last == 0 || crate::now_ms().saturating_sub(last) > 1500
@@ -507,11 +683,22 @@ fn spawn_escape_fallback(app: AppHandle, generation: u64) {
                 && (!any_focused || heartbeat_stale)
                 && unsafe { GetAsyncKeyState(VK_ESCAPE) } < 0
             {
+                // 页面可能刚好先处理了 Esc（finish_session 已软关闭）：再次确认会话仍在，
+                // 避免重复关闭甚至误销毁保留复用的隐藏覆盖层窗口。
+                if !session_active(&app) {
+                    return;
+                }
                 eprintln!("[xsnap] 覆盖层未聚焦或页面无响应时检测到 Esc，兜底结束截图");
                 let app_background = app.clone();
                 let _ = app.run_on_main_thread(move || {
-                    finish_session_inner(&app_background);
-                    restore_main_windows(&app_background);
+                    let has_session = app_background
+                        .try_state::<AppState>()
+                        .map(|state| state.session.lock().unwrap().is_some())
+                        .unwrap_or(false);
+                    if has_session {
+                        hide_session_windows(&app_background);
+                        restore_main_windows(&app_background);
+                    }
                 });
                 return;
             }
@@ -556,9 +743,10 @@ pub fn overlay_ready(app: AppHandle, window: tauri::WebviewWindow) -> Result<(),
             .map(|session| session.labels.iter().any(|item| item == &label))
             .unwrap_or(false);
         if !belongs {
-            // 会话已结束或已换代：迟到页面不应再把旧覆盖层显示出来。
+            // 会话已结束或已换代：迟到页面不应再把旧覆盖层显示出来；隐藏而非销毁，
+            // 保留窗口供下一次截图复用（并避免取消中的截图把可复用窗口误删）。
             drop(guard);
-            let _ = window.destroy();
+            let _ = window.hide();
             return Ok(());
         }
         let first_ready = !state.overlay_ready_seen.swap(true, Ordering::SeqCst);
@@ -665,7 +853,8 @@ pub fn finish_session(app: AppHandle, window: tauri::WebviewWindow) {
     };
     eprintln!("[xsnap] finish_session 调用：label={label} belongs={belongs_to_current}");
     if belongs_to_current {
-        finish_session_inner(&app);
+        // 正常结束（Esc/复制/保存/贴图/长截图/录屏）：隐藏窗口保留复用。
+        hide_session_windows(&app);
         restore_main_windows(&app);
     } else {
         // 旧会话页面的迟到关闭请求：只关闭它自己，不影响当前新会话。

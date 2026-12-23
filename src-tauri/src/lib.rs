@@ -77,6 +77,17 @@ pub struct AppState {
     pub overlay_heartbeat_ms: AtomicU64,
 }
 
+/// 请求停止所有正在进行的后台采集任务（长截图 / 录屏）。
+/// 用于关闭控制栏、退出应用等场景，避免无 UI 的后台任务继续跑或留下半截文件。
+pub fn stop_active_capture_jobs(state: &AppState) {
+    if let Some(flag) = state.longcap_running.lock().unwrap().as_ref() {
+        flag.store(true, Ordering::SeqCst);
+    }
+    if let Some(recording) = state.recording.lock().unwrap().as_ref() {
+        recording.stop.store(true, Ordering::SeqCst);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 设置
 // ---------------------------------------------------------------------------
@@ -258,16 +269,41 @@ fn db_remove(state: State<AppState>, key: String) -> bool {
 
 #[tauri::command]
 fn copy_text(state: State<AppState>, text: String) -> Result<bool, String> {
-    let mut guard = state.clipboard.lock().unwrap();
-    if guard.is_none() {
-        *guard = Some(arboard::Clipboard::new().map_err(|err| err.to_string())?);
+    // Windows 上剪贴板常被其它程序短暂占用（OpenClipboard 失败），短暂重试避免偶发复制失败。
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        let result = {
+            let mut guard = state.clipboard.lock().unwrap();
+            if guard.is_none() {
+                match arboard::Clipboard::new() {
+                    Ok(clipboard) => *guard = Some(clipboard),
+                    Err(err) => {
+                        last_err = err.to_string();
+                        drop(guard);
+                        if attempt < 2 {
+                            std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1) as u64));
+                        }
+                        continue;
+                    }
+                }
+            }
+            guard
+                .as_mut()
+                .unwrap()
+                .set_text(text.clone())
+                .map_err(|err| err.to_string())
+        };
+        match result {
+            Ok(_) => return Ok(true),
+            Err(err) => {
+                last_err = err;
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1) as u64));
+                }
+            }
+        }
     }
-    guard
-        .as_mut()
-        .unwrap()
-        .set_text(text)
-        .map_err(|err| err.to_string())?;
-    Ok(true)
+    Err(last_err)
 }
 
 /// 把 data URL 图片写入系统剪贴板（供截图复制与长截图复制共用）。
@@ -283,20 +319,45 @@ pub fn set_clipboard_image(state: &AppState, data_url: &str) -> Result<bool, Str
         .map_err(|err| format!("图片解码失败: {err}"))?
         .to_rgba8();
     let (width, height) = (image.width() as usize, image.height() as usize);
-    let mut guard = state.clipboard.lock().unwrap();
-    if guard.is_none() {
-        *guard = Some(arboard::Clipboard::new().map_err(|err| err.to_string())?);
+    let raw = image.into_raw();
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        let result = {
+            let mut guard = state.clipboard.lock().unwrap();
+            if guard.is_none() {
+                match arboard::Clipboard::new() {
+                    Ok(clipboard) => *guard = Some(clipboard),
+                    Err(err) => {
+                        last_err = err.to_string();
+                        drop(guard);
+                        if attempt < 2 {
+                            std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1) as u64));
+                        }
+                        continue;
+                    }
+                }
+            }
+            guard
+                .as_mut()
+                .unwrap()
+                .set_image(arboard::ImageData {
+                    width,
+                    height,
+                    bytes: raw.clone().into(),
+                })
+                .map_err(|err| err.to_string())
+        };
+        match result {
+            Ok(_) => return Ok(true),
+            Err(err) => {
+                last_err = err;
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1) as u64));
+                }
+            }
+        }
     }
-    guard
-        .as_mut()
-        .unwrap()
-        .set_image(arboard::ImageData {
-            width,
-            height,
-            bytes: image.into_raw().into(),
-        })
-        .map_err(|err| err.to_string())?;
-    Ok(true)
+    Err(last_err)
 }
 
 #[tauri::command]
@@ -671,6 +732,19 @@ pub fn run() {
                 windows::show_settings(app.handle());
             }
 
+            // 后台预热覆盖层 WebView（跳过 --capture 启动，避免与首次截图竞争），
+            // 让用户第一次按快捷键时也无需等待 WebView2 冷启动。
+            if !args.iter().any(|arg| arg == "--capture") {
+                let warm_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(1200).await;
+                    let main_handle = warm_handle.clone();
+                    let _ = warm_handle.run_on_main_thread(move || {
+                        overlay::prewarm_overlay_windows(&main_handle);
+                    });
+                });
+            }
+
             // 启动后静默检查更新（可关闭）。
             if settings.auto_check_update {
                 let handle = app.handle().clone();
@@ -768,6 +842,28 @@ pub fn run() {
                     if session_has_label {
                         overlay::finish_session_inner(app_handle);
                         overlay::restore_main_windows(app_handle);
+                    }
+                }
+                // 关闭控制栏（Alt+F4 / 系统关闭）：不让任务失去 UI 后继续采集，改为请求停止，
+                // 由任务自身收尾（长截图出结果窗、录屏保存后显示完成态）。
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label == "capture-bar" => {
+                    api.prevent_close();
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        stop_active_capture_jobs(&state);
+                    }
+                }
+                // 关闭长截图结果窗口时释放大图缓存，避免长图 data URL 常驻内存。
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { .. },
+                    ..
+                } if label == "longcap-result" => {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        *state.longcap_result.lock().unwrap() = None;
                     }
                 }
                 _ => {}

@@ -1,7 +1,7 @@
 //! 区域录屏：定时截取选区画面，优先用 ffmpeg 编码为 MP4（H.264），
 //! 没有可用 ffmpeg 时退化为 GIF。
 
-use crate::overlay::{collect_displays, finish_session_inner};
+use crate::overlay::{collect_displays, hide_session_windows};
 use crate::windows::{
     monitor_for_display, resolve_display_index, show_capture_bar, BarState, DisplayHint,
 };
@@ -54,20 +54,7 @@ fn capture_crop(
     display: &crate::overlay::SessionDisplay,
     bounds: &crate::Bounds,
 ) -> Result<RgbaImage, String> {
-    let img = monitor
-        .capture_image()
-        .map_err(|err| format!("截屏失败: {err}"))?;
-    let rx = img.width() as f64 / display.width.max(1) as f64;
-    let ry = img.height() as f64 / display.height.max(1) as f64;
-    let x = (((bounds.x - display.x) as f64) * rx).round().max(0.0) as u32;
-    let y = (((bounds.y - display.y) as f64) * ry).round().max(0.0) as u32;
-    let w = ((bounds.width as f64) * rx).round().max(1.0) as u32;
-    let h = ((bounds.height as f64) * ry).round().max(1.0) as u32;
-    let x = x.min(img.width().saturating_sub(1));
-    let y = y.min(img.height().saturating_sub(1));
-    let w = w.min(img.width() - x).max(1);
-    let h = h.min(img.height() - y).max(1);
-    Ok(imageops::crop_imm(&img, x, y, w, h).to_image())
+    crate::overlay::capture_selection_image(monitor, display, bounds)
 }
 
 /// 把一帧裁剪到指定的偶数宽高（H.264 yuv420p 要求宽高为偶数）。
@@ -303,7 +290,7 @@ pub fn record_start(
 
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        finish_session_inner(&app2);
+        hide_session_windows(&app2);
         let _ = tauri::async_runtime::spawn_blocking(|| {
             std::thread::sleep(Duration::from_millis(320));
         })

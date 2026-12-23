@@ -1,6 +1,6 @@
 //! 滚动长截图：在选区上模拟滚轮向下滚动，逐帧截取并按重叠区域拼接成长图。
 
-use crate::overlay::{collect_displays, finish_session_inner};
+use crate::overlay::{collect_displays, hide_session_windows};
 use crate::windows::{
     monitor_for_display, resolve_display_index, show_capture_bar, show_longcap_result, BarState,
     DisplayHint,
@@ -8,7 +8,9 @@ use crate::windows::{
 use base64::Engine;
 #[cfg(not(target_os = "windows"))]
 use enigo::Mouse;
-use image::{imageops, RgbaImage};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::RgbaImage;
+use image::ImageEncoder;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -119,20 +121,7 @@ fn capture_crop(
     display: &crate::overlay::SessionDisplay,
     bounds: &crate::Bounds,
 ) -> Result<RgbaImage, String> {
-    let img = monitor
-        .capture_image()
-        .map_err(|err| format!("截屏失败: {err}"))?;
-    let rx = img.width() as f64 / display.width.max(1) as f64;
-    let ry = img.height() as f64 / display.height.max(1) as f64;
-    let x = (((bounds.x - display.x) as f64) * rx).round().max(0.0) as u32;
-    let y = (((bounds.y - display.y) as f64) * ry).round().max(0.0) as u32;
-    let w = ((bounds.width as f64) * rx).round().max(1.0) as u32;
-    let h = ((bounds.height as f64) * ry).round().max(1.0) as u32;
-    let x = x.min(img.width().saturating_sub(1));
-    let y = y.min(img.height().saturating_sub(1));
-    let w = w.min(img.width() - x).max(1);
-    let h = h.min(img.height() - y).max(1);
-    Ok(imageops::crop_imm(&img, x, y, w, h).to_image())
+    crate::overlay::capture_selection_image(monitor, display, bounds)
 }
 
 /// 两行像素的平均绝对差（0–255），按固定步长抽样以控制开销。
@@ -228,6 +217,7 @@ pub fn find_scroll_shift(
 }
 
 /// 把新帧底部 shift 行追加到累计长图上。
+#[cfg(test)]
 fn append_rows(acc: &RgbaImage, frame: &RgbaImage, shift: u32) -> RgbaImage {
     let w = acc.width() as usize;
     let h = frame.height();
@@ -256,7 +246,11 @@ fn run_longcap(
     let monitor = monitor_for_display(&monitors, &display, idx).ok_or("显示器索引越界")?;
 
     let mut prev = capture_crop(monitor, &display, &bounds)?;
-    let mut acc = prev.clone();
+    // 用可增长的原始像素缓冲原地追加，避免每拼接一段都整图重新分配/拷贝（O(n²)）。
+    let acc_width = prev.width();
+    let mut acc_height = prev.height();
+    let mut acc_buf: Vec<u8> = Vec::with_capacity(prev.as_raw().len());
+    acc_buf.extend_from_slice(prev.as_raw());
     let mut segments = 1u32;
     let mut note = String::new();
     let started = Instant::now();
@@ -316,7 +310,7 @@ fn run_longcap(
     let mut iterations = 0u32;
     while can_scroll
         && iterations < MAX_ITERATIONS
-        && acc.height() < MAX_PHYSICAL_HEIGHT
+        && acc_height < MAX_PHYSICAL_HEIGHT
         && !cancel.load(Ordering::SeqCst)
         && started.elapsed() < MAX_DURATION
     {
@@ -380,7 +374,9 @@ fn run_longcap(
                 if shift == 0 || shift >= h {
                     break;
                 }
-                acc = append_rows(&acc, &frame, shift);
+                let start = (h - shift) as usize * acc_width as usize * 4;
+                acc_buf.extend_from_slice(&frame.as_raw()[start..]);
+                acc_height += shift;
                 prev = frame;
                 segments += 1;
                 eprintln!(
@@ -389,11 +385,11 @@ fn run_longcap(
                     notches,
                     shift,
                     h,
-                    acc.height()
+                    acc_height
                 );
                 let _ = app.emit(
                     "xsnap:longcap-progress",
-                    serde_json::json!({ "segments": segments, "height": acc.height() }),
+                    serde_json::json!({ "segments": segments, "height": acc_height }),
                 );
                 // 自适应步长：滚得太少就加一格，滚得太多就减一格。
                 if shift * 100 < h * 30 {
@@ -401,7 +397,7 @@ fn run_longcap(
                 } else if shift * 100 > h * 70 {
                     notches = (notches - 1).max(1);
                 }
-                if acc.height() >= MAX_PHYSICAL_HEIGHT {
+                if acc_height >= MAX_PHYSICAL_HEIGHT {
                     note = "已达到最大长度上限".into();
                     break;
                 }
@@ -420,7 +416,7 @@ fn run_longcap(
     }
     eprintln!(
         "[xsnap] longcap done: iterations={} segments={} acc_h={} note={}",
-        iterations, segments, acc.height(), note
+        iterations, segments, acc_height, note
     );
     // 恢复鼠标位置。
     if let Some((ox, oy)) = original_cursor {
@@ -438,9 +434,17 @@ fn run_longcap(
         }
     }
 
+    let acc = RgbaImage::from_raw(acc_width, acc_height, acc_buf)
+        .ok_or_else(|| "长截图拼接缓冲区异常".to_string())?;
+    // 长图结果只需无损 PNG；Fast+Sub 对超大长图可省下大量编码时间。
     let mut buffer: Vec<u8> = Vec::new();
-    image::DynamicImage::ImageRgba8(acc.clone())
-        .write_to(&mut std::io::Cursor::new(&mut buffer), image::ImageFormat::Png)
+    PngEncoder::new_with_quality(&mut buffer, CompressionType::Fast, FilterType::Sub)
+        .write_image(
+            acc.as_raw(),
+            acc.width(),
+            acc.height(),
+            image::ExtendedColorType::Rgba8,
+        )
         .map_err(|err| format!("PNG 编码失败: {err}"))?;
     let data_url = format!(
         "data:image/png;base64,{}",
@@ -490,7 +494,7 @@ pub fn longcap_start(
 
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        finish_session_inner(&app2);
+        hide_session_windows(&app2);
         let _ = tauri::async_runtime::spawn_blocking(|| {
             std::thread::sleep(Duration::from_millis(320));
         })
@@ -615,6 +619,7 @@ pub async fn longcap_save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::imageops;
 
     /// 生成带横纹的测试图（每行颜色由 y 决定，便于精确匹配）。
     fn make_doc(width: u32, height: u32) -> RgbaImage {

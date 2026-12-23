@@ -30,6 +30,7 @@ pub fn show_settings(app: &AppHandle) {
         .min_inner_size(820.0, 580.0)
         .resizable(true)
         .center()
+        .visible(false)
         .on_page_load(move |_window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 let app_ready = app_on_load.clone();
@@ -43,6 +44,11 @@ pub fn show_settings(app: &AppHandle) {
         .build()
     {
         Ok(window) => {
+            // Windows：设置窗口隐藏时不做 DWM 淡出动画，截图前隐藏后无需等待淡出完成，
+            // 也避免半透明残影被截进画面。
+            #[cfg(target_os = "windows")]
+            crate::overlay::disable_window_transitions(&window);
+            let _ = window.show();
             let _ = window.set_focus();
         }
         Err(err) => eprintln!("[xsnap] 创建设置窗口失败: {err}"),
@@ -73,15 +79,21 @@ pub fn show_donate(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    if let Err(err) =
-        WebviewWindowBuilder::new(app, "donate", WebviewUrl::App("donate.html".into()))
-            .title("赞赏 Xsnap")
-            .inner_size(640.0, 560.0)
-            .resizable(false)
-            .center()
-            .build()
+    match WebviewWindowBuilder::new(app, "donate", WebviewUrl::App("donate.html".into()))
+        .title("赞赏 Xsnap")
+        .inner_size(640.0, 560.0)
+        .resizable(false)
+        .center()
+        .visible(false)
+        .build()
     {
-        eprintln!("[xsnap] 创建赞赏窗口失败: {err}");
+        Ok(window) => {
+            #[cfg(target_os = "windows")]
+            crate::overlay::disable_window_transitions(&window);
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        Err(err) => eprintln!("[xsnap] 创建赞赏窗口失败: {err}"),
     }
 }
 
@@ -431,10 +443,12 @@ pub fn bar_get_state(state: tauri::State<AppState>) -> BarState {
 /// 关闭控制栏并清理状态。
 #[tauri::command]
 pub fn bar_close(app: AppHandle) {
+    let state = app.state::<AppState>();
+    // 控制栏被主动关闭时，确保后台采集任务也停下来。
+    crate::stop_active_capture_jobs(&state);
     if let Some(window) = app.get_webview_window("capture-bar") {
         let _ = window.destroy();
     }
-    let state = app.state::<AppState>();
     if state.recording.lock().unwrap().is_none() {
         *state.bar.lock().unwrap() = BarState::default();
     }
@@ -496,6 +510,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.quitting.store(true, Ordering::SeqCst);
+                    crate::stop_active_capture_jobs(&state);
                 }
                 app.exit(0);
             }
