@@ -452,6 +452,11 @@
 
     byId('version-badge').textContent = 'v' + state.info.version
 
+    // Wayland 会话兼容性提示（xcap 抓屏 / 滚轮模拟在 Wayland 下可能受限）。
+    if (state.info.sessionType === 'wayland') {
+      byId('wayland-notice').classList.remove('hidden')
+    }
+
     // 通用
     byId('autostart-toggle').checked = Boolean(state.settings.autoStart)
     byId('autoupdate-toggle').checked = Boolean(state.settings.autoCheckUpdate)

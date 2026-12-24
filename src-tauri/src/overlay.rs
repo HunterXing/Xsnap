@@ -647,6 +647,7 @@ pub fn start_capture(app: &AppHandle) {
             _ => {
                 eprintln!("[xsnap] 未能捕获任何显示器画面");
                 restore_main_windows(&app);
+                crate::show_capture_failure(&app);
                 return;
             }
         };

@@ -459,6 +459,18 @@ body {
   line-height: 1.55;
 }
 
+/* 兼容性提示（Wayland 会话等） */
+.notice {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 196, 84, 0.35);
+  border-radius: 10px;
+  background: rgba(255, 196, 84, 0.1);
+  color: #ffd88a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
 .textarea {
   width: 100%;
   min-height: 60px;

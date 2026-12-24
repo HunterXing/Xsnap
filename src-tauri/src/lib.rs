@@ -212,9 +212,75 @@ fn app_info(app: AppHandle, state: State<AppState>) -> Value {
         "ocr": ocr::describe_engine(&app),
         "defaultSaveDir": default_save_dir,
         "saveDir": save_dir,
+        "sessionType": session_type(),
         "releasesUrl": "https://github.com/HunterXing/Xsnap/releases",
         "repoUrl": "https://github.com/HunterXing/Xsnap"
     })
+}
+
+/// 推断 Linux 桌面会话类型：`wayland` / `x11` / 空串（无从判断）。
+///
+/// Wayland 下 xcap 抓屏与滚轮模拟都可能被系统限制，需要给用户明确提示（Settings 警告 + 抓屏失败文案）。
+pub fn detect_session_type(
+    xdg_session_type: Option<&str>,
+    wayland_display: Option<&str>,
+    display: Option<&str>,
+) -> &'static str {
+    let non_empty = |value: Option<&str>| value.map(|v| !v.trim().is_empty()).unwrap_or(false);
+    if xdg_session_type
+        .map(|v| v.trim().eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+        || non_empty(wayland_display)
+    {
+        return "wayland";
+    }
+    if xdg_session_type
+        .map(|v| v.trim().eq_ignore_ascii_case("x11"))
+        .unwrap_or(false)
+        || non_empty(display)
+    {
+        return "x11";
+    }
+    ""
+}
+
+/// 当前桌面会话类型（非 Linux 平台返回空串）。
+pub fn session_type() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        detect_session_type(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            std::env::var("DISPLAY").ok().as_deref(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ""
+    }
+}
+
+/// 抓屏失败时给用户的排查提示：讲清下一步该做什么，而不是静默失败。
+pub fn capture_failure_tip(os: &str, session: &str) -> String {
+    match os {
+        "macos" => "无法截取屏幕画面。\n\n请在「系统设置 → 隐私与安全性 → 屏幕录制」中为 Xsnap 勾选权限，然后重新启动 Xsnap 再试。".into(),
+        "windows" => "无法截取屏幕画面。\n\n锁屏、远程桌面断开或 UAC 安全桌面下无法抓屏，请回到普通桌面后重试。".into(),
+        "linux" if session == "wayland" => "无法截取屏幕画面。\n\n当前为 Wayland 会话：抓屏可能被系统限制。请在登录界面选择 X11（Xorg）会话后再试。".into(),
+        _ => "无法截取屏幕画面。\n\n请确认当前处于可用的图形桌面会话后重试。".into(),
+    }
+}
+
+/// 弹出抓屏失败提示框（非阻塞，避免卡住异步任务线程）。
+pub fn show_capture_failure(app: &AppHandle) {
+    use tauri_plugin_dialog::DialogExt;
+    let tip = capture_failure_tip(std::env::consts::OS, session_type());
+    eprintln!("[xsnap] 抓屏失败：{tip}");
+    let _ = app
+        .dialog()
+        .message(tip)
+        .title("Xsnap 无法截图")
+        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+        .show(|_| {});
 }
 
 #[tauri::command]
@@ -882,4 +948,27 @@ async fn tokio_sleep(ms: u64) {
     tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms)))
         .await
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capture_failure_tip, detect_session_type};
+
+    #[test]
+    fn session_type_detection_prefers_wayland() {
+        assert_eq!(detect_session_type(Some("wayland"), None, Some(":0")), "wayland");
+        assert_eq!(detect_session_type(None, Some("wayland-0"), Some(":0")), "wayland");
+        assert_eq!(detect_session_type(Some("x11"), None, Some(":0")), "x11");
+        assert_eq!(detect_session_type(None, None, Some(":0")), "x11");
+        assert_eq!(detect_session_type(Some(""), None, None), "");
+        assert_eq!(detect_session_type(Some(" Wayland "), None, None), "wayland");
+    }
+
+    #[test]
+    fn capture_failure_tips_are_actionable() {
+        assert!(capture_failure_tip("macos", "").contains("屏幕录制"));
+        assert!(capture_failure_tip("linux", "wayland").contains("X11"));
+        assert!(capture_failure_tip("linux", "x11").contains("无法截取屏幕画面"));
+        assert!(capture_failure_tip("windows", "").contains("无法截取屏幕画面"));
+    }
 }
