@@ -192,7 +192,9 @@ pub fn find_scroll_shift(
     for s in 1..=max_shift {
         let overlap = h - s;
         let rows = probe.min(overlap).max(1);
+        let rows_f = rows as f64;
         let mut total = 0.0;
+        let mut abandoned = false;
         for k in 0..rows {
             let row = if rows <= 1 {
                 0
@@ -200,8 +202,19 @@ pub fn find_scroll_shift(
                 (k as u64 * (overlap as u64 - 1) / (rows as u64 - 1)) as u32
             };
             total += row_mad(prev, row + s, new, row);
+            // 剩余行最理想也只是 0 分，因此当前平均分是最终得分下界；一旦下界已无法
+            // 优于当前最优解（且 s 递增使并列判据永不成立），立即放弃该位移。
+            if let Some((_, best_score)) = best {
+                if total / rows_f > best_score - 0.05 + 1e-9 {
+                    abandoned = true;
+                    break;
+                }
+            }
         }
-        let score = total / rows as f64;
+        if abandoned {
+            continue;
+        }
+        let score = total / rows_f;
         let better = match best {
             None => true,
             Some((bs, bscore)) => score + 0.05 < bscore || (score <= bscore + 0.05 && s < bs),
@@ -695,5 +708,113 @@ mod tests {
         let moved = crop_rows(&doc, 7, 100);
         assert!(frames_close(&a, &same));
         assert!(!frames_close(&a, &moved));
+    }
+
+    /// 优化前的逐位移全量扫描实现，仅作为等价性参照。
+    fn find_scroll_shift_reference(
+        prev: &RgbaImage,
+        new: &RgbaImage,
+        min_overlap_ratio: f64,
+    ) -> Option<(u32, f64)> {
+        let w = prev.width();
+        let h = prev.height();
+        if w != new.width() || h != new.height() || h < 40 {
+            return None;
+        }
+        let min_overlap = ((h as f64 * min_overlap_ratio).ceil() as u32).max(32);
+        if h <= min_overlap + 2 {
+            return None;
+        }
+        let max_shift = h - min_overlap;
+        let probe: u32 = 20;
+        let mut best: Option<(u32, f64)> = None;
+        for s in 1..=max_shift {
+            let overlap = h - s;
+            let rows = probe.min(overlap).max(1);
+            let mut total = 0.0;
+            for k in 0..rows {
+                let row = if rows <= 1 {
+                    0
+                } else {
+                    (k as u64 * (overlap as u64 - 1) / (rows as u64 - 1)) as u32
+                };
+                total += row_mad(prev, row + s, new, row);
+            }
+            let score = total / rows as f64;
+            let better = match best {
+                None => true,
+                Some((bs, bscore)) => score + 0.05 < bscore || (score <= bscore + 0.05 && s < bs),
+            };
+            if better {
+                best = Some((s, score));
+            }
+        }
+        match best {
+            Some((s, score)) if score <= 2.5 => Some((s, score)),
+            _ => None,
+        }
+    }
+
+    // 简易伪随机（LCG），保证测试可复现、不引入 dev 依赖。 */
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 >> 16
+        }
+    }
+
+    // 生成"文档"图：块状色块 + 噪点，模拟真实页面（行相关性弱、非周期）。 */
+    fn make_noisy_doc(width: u32, height: u32, seed: u64) -> RgbaImage {
+        let mut rng = Lcg(seed);
+        let mut img = RgbaImage::new(width, height);
+        let mut y = 0;
+        while y < height {
+            let block = 6 + (rng.next() % 20) as u32;
+            let color = [rng.next() as u8, rng.next() as u8, rng.next() as u8, 255];
+            for yy in y..(y + block).min(height) {
+                for x in 0..width {
+                    let noise = (rng.next() % 24) as u8;
+                    img.put_pixel(
+                        x,
+                        yy,
+                        image::Rgba([
+                            color[0].saturating_add(noise),
+                            color[1],
+                            color[2],
+                            255,
+                        ]),
+                    );
+                }
+            }
+            y += block;
+        }
+        img
+    }
+
+    #[test]
+    fn early_exit_matches_full_scan() {
+        let doc = make_noisy_doc(140, 1400, 20261225);
+        for shift in [1u32, 7, 33, 90, 180] {
+            let prev = crop_rows(&doc, 0, 300);
+            let new = crop_rows(&doc, shift, 300);
+            assert_eq!(
+                find_scroll_shift(&prev, &new, 0.25),
+                find_scroll_shift_reference(&prev, &new, 0.25),
+                "shift={shift} 结果应与全量扫描一致"
+            );
+        }
+        // 无重叠内容的负例同样应一致（都返回 None）
+        let a = make_noisy_doc(120, 260, 7);
+        let b = make_noisy_doc(120, 260, 99);
+        assert_eq!(
+            find_scroll_shift(&a, &b, 0.25),
+            find_scroll_shift_reference(&a, &b, 0.25)
+        );
+        // 相同帧（shift=0 场景）应一致
+        assert_eq!(
+            find_scroll_shift(&a, &a, 0.25),
+            find_scroll_shift_reference(&a, &a, 0.25)
+        );
     }
 }

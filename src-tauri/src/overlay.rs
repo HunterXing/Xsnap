@@ -159,8 +159,13 @@ fn capture_to_data_url(monitor: &xcap::Monitor) -> Result<String, String> {
     )
         .map_err(|err| format!("PNG 编码失败: {err}"))?;
     let encode_ms = encode_started.elapsed().as_millis();
+    // 一次性拼出 data URL：按 base64 展开长度预分配，省掉 encode() 的中间串再被 format!
+    // 复制一遍（1080p 约 2–5MB 的无谓搬运与峰值分配）。
     let base64_started = std::time::Instant::now();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&buffer);
+    const PREFIX: &str = "data:image/png;base64,";
+    let mut out = String::with_capacity(PREFIX.len() + buffer.len().div_ceil(3) * 4);
+    out.push_str(PREFIX);
+    base64::engine::general_purpose::STANDARD.encode_string(&buffer, &mut out);
     let base64_ms = base64_started.elapsed().as_millis();
     eprintln!(
         "[xsnap] 抓屏分段耗时：抓取 {capture_ms} ms · PNG 编码 {encode_ms} ms · base64 {base64_ms} ms（{}x{}，{} 字节 PNG）",
@@ -168,7 +173,7 @@ fn capture_to_data_url(monitor: &xcap::Monitor) -> Result<String, String> {
         image.height(),
         buffer.len()
     );
-    Ok(format!("data:image/png;base64,{encoded}"))
+    Ok(out)
 }
 
 /// 截取选区（逻辑 DIP）在指定显示器画面中的对应区域。

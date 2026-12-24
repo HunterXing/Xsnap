@@ -345,7 +345,8 @@ pub fn set_clipboard_image(state: &AppState, data_url: &str) -> Result<bool, Str
                 .set_image(arboard::ImageData {
                     width,
                     height,
-                    bytes: raw.clone().into(),
+                    // 借用已解码的 RGBA 缓冲（原先每次复制都 clone 一份 8–32MB 的像素数据）。
+                    bytes: std::borrow::Cow::Borrowed(raw.as_slice()),
                 })
                 .map_err(|err| err.to_string())
         };
