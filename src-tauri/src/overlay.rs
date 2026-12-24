@@ -568,6 +568,26 @@ pub fn start_capture(app: &AppHandle) {
                 .unwrap_or(false)
         };
         finish_session_for_generation(&app, generation);
+        // 延迟截图：先给用户留出展开菜单/摆好窗口的时间，再隐藏主窗口并抓屏。
+        let delay_secs = app
+            .try_state::<AppState>()
+            .map(|state| state.settings.lock().unwrap().capture_delay)
+            .unwrap_or(0);
+        if delay_secs > 0 {
+            eprintln!("[xsnap] 延迟截图：等待 {delay_secs} 秒后抓屏");
+            let wait_ms = delay_secs as u64 * 1000;
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            })
+            .await;
+            if !is_current(&app) {
+                return;
+            }
+            // 延迟不计入唤起耗时统计（抓屏分段计时只看真正抓取的那一段）。
+            if let Some(state) = app.try_state::<AppState>() {
+                state.capture_started_ms.store(crate::now_ms(), Ordering::SeqCst);
+            }
+        }
         let mut hid_any_window = false;
         if let Some(state) = app.try_state::<AppState>() {
             // 不要 clear：上一轮并发被取代时可能还有待恢复的主窗口，需保留到本次结束统一恢复。

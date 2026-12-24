@@ -150,6 +150,10 @@ fn settings_set(app: AppHandle, state: State<AppState>, patch: Value) -> Value {
         if let Some(value) = object.get("autoCheckUpdate").and_then(|v| v.as_bool()) {
             next.auto_check_update = value;
         }
+        if let Some(value) = object.get("captureDelay").and_then(|v| v.as_u64()) {
+            // 上限 10 秒：延迟过长会让用户以为快捷键没生效。
+            next.capture_delay = value.min(10) as u32;
+        }
         if let Some(value) = object.get("firstRun").and_then(|v| v.as_bool()) {
             next.first_run = value;
         }

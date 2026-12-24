@@ -191,6 +191,14 @@
     var autostart = byId('autostart-toggle')
     var autoupdate = byId('autoupdate-toggle')
     var ocrLang = byId('ocr-lang')
+    var captureDelay = byId('capture-delay')
+
+    captureDelay.addEventListener('change', async function () {
+      var delay = Number(captureDelay.value) || 0
+      var response = await api.setSettings({ captureDelay: delay })
+      state.settings = response.settings
+      toast(delay > 0 ? '已开启截图延迟：' + delay + ' 秒' : '已关闭截图延迟')
+    })
 
     autostart.addEventListener('change', async function () {
       var response = await api.setSettings({ autoStart: autostart.checked })
@@ -448,6 +456,9 @@
     byId('autostart-toggle').checked = Boolean(state.settings.autoStart)
     byId('autoupdate-toggle').checked = Boolean(state.settings.autoCheckUpdate)
     byId('ocr-lang').value = state.settings.ocrLang || ''
+    var delaySelect = byId('capture-delay')
+    delaySelect.value = String(state.settings.captureDelay || 0)
+    if (!delaySelect.value) delaySelect.value = '0'
     renderSaveDir()
     renderShortcut()
     initShortcut()

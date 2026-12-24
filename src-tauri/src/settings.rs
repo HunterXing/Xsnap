@@ -16,6 +16,8 @@ pub struct Settings {
     pub ocr_lang: String,
     /// 启动后自动检查更新。
     pub auto_check_update: bool,
+    /// 截图延迟（秒，0 = 立即截图）。
+    pub capture_delay: u32,
     /// 首次运行标记。
     pub first_run: bool,
 }
@@ -28,6 +30,7 @@ impl Default for Settings {
             save_dir: String::new(),
             ocr_lang: String::new(),
             auto_check_update: true,
+            capture_delay: 0,
             first_run: true,
         }
     }
@@ -96,5 +99,24 @@ impl Store {
 
     pub fn save_storage(&self, map: &Map<String, Value>) {
         write_json(&self.storage_path(), &Value::Object(map.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_camel_case_and_legacy_defaults() {
+        let parsed: Settings =
+            serde_json::from_str(r#"{"shortcut":"Ctrl+Shift+A","captureDelay":3}"#).unwrap();
+        assert_eq!(parsed.shortcut, "Ctrl+Shift+A");
+        assert_eq!(parsed.capture_delay, 3);
+        // 旧配置里没有 captureDelay 字段时回落到默认 0，而不是整份设置失效
+        let legacy: Settings = serde_json::from_str(r#"{"shortcut":"Ctrl+Shift+A"}"#).unwrap();
+        assert_eq!(legacy.capture_delay, 0);
+        assert_eq!(legacy.auto_check_update, true);
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value["captureDelay"], serde_json::json!(0));
     }
 }
