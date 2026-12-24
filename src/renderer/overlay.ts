@@ -301,7 +301,8 @@ async function setupSelectMode(): Promise<void> {
   // Rust 侧已在覆盖层打开前完成全屏预捕获，直接读取内存中的画面。
   const log = (message: string): void => {
     try {
-      ;(window as any).__xsnapLog?.(message)
+      // 带上页面内相对耗时（导航开始起算），便于定位唤起延迟落在哪一段。
+      ;(window as any).__xsnapLog?.(`[+${Math.round(performance.now())}ms] ${message}`)
     } catch {
       /* 忽略 */
     }

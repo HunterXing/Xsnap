@@ -137,12 +137,15 @@ pub fn collect_displays() -> Vec<SessionDisplay> {
 
 /// 捕获单块显示器画面并编码为 PNG data URL。
 fn capture_to_data_url(monitor: &xcap::Monitor) -> Result<String, String> {
+    let started = std::time::Instant::now();
     let image = monitor
         .capture_image()
         .map_err(|err| format!("截屏失败: {err}"))?;
+    let capture_ms = started.elapsed().as_millis();
     // 截图只作为覆盖层底图，用 Fast + Sub 过滤编码：无损像素不变，Windows 上比默认
     // Balanced/Adaptive 快 5 倍左右（1080p ~38ms→~7ms，4K ~164ms→~28ms），显著缩短唤起延迟。
     let mut buffer: Vec<u8> = Vec::new();
+    let encode_started = std::time::Instant::now();
     PngEncoder::new_with_quality(
         &mut buffer,
         CompressionType::Fast,
@@ -155,10 +158,17 @@ fn capture_to_data_url(monitor: &xcap::Monitor) -> Result<String, String> {
         image::ExtendedColorType::Rgba8,
     )
         .map_err(|err| format!("PNG 编码失败: {err}"))?;
-    Ok(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&buffer)
-    ))
+    let encode_ms = encode_started.elapsed().as_millis();
+    let base64_started = std::time::Instant::now();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&buffer);
+    let base64_ms = base64_started.elapsed().as_millis();
+    eprintln!(
+        "[xsnap] 抓屏分段耗时：抓取 {capture_ms} ms · PNG 编码 {encode_ms} ms · base64 {base64_ms} ms（{}x{}，{} 字节 PNG）",
+        image.width(),
+        image.height(),
+        buffer.len()
+    );
+    Ok(format!("data:image/png;base64,{encoded}"))
 }
 
 /// 截取选区（逻辑 DIP）在指定显示器画面中的对应区域。
@@ -277,6 +287,7 @@ fn cursor_display_index(displays: &[SessionDisplay]) -> usize {
 
 /// 在阻塞线程中一次性捕获所有显示器（保证覆盖层窗口不进入画面）。
 fn capture_session_data() -> Option<CaptureSession> {
+    let started = std::time::Instant::now();
     let monitors = match xcap::Monitor::all() {
         Ok(monitors) => monitors,
         Err(err) => {
@@ -284,6 +295,7 @@ fn capture_session_data() -> Option<CaptureSession> {
             return None;
         }
     };
+    let enumerate_ms = started.elapsed().as_millis();
     // 保留全部显示器用于 overlay-<index> → monitors[index] 的映射与后续坐标换算。
     let mut entries: Vec<(SessionDisplay, &xcap::Monitor)> = Vec::new();
     for (index, monitor) in monitors.iter().enumerate() {
@@ -309,6 +321,11 @@ fn capture_session_data() -> Option<CaptureSession> {
     images.insert(selected_display.id.clone(), data_url);
     let label = format!("overlay-{focus_index}");
     let labels = vec![label.clone()];
+    eprintln!(
+        "[xsnap] 预捕获完成：总计 {} ms（枚举显示器 {enumerate_ms} ms），显示器 {} 个",
+        started.elapsed().as_millis(),
+        displays.len()
+    );
     Some(CaptureSession {
         displays,
         images,
@@ -595,6 +612,10 @@ pub fn start_capture(app: &AppHandle) {
         let captured = tauri::async_runtime::spawn_blocking(capture_session_data).await;
         if !is_current(&app) {
             return;
+        }
+        if let Some(state) = app.try_state::<AppState>() {
+            let elapsed = crate::now_ms().saturating_sub(state.capture_started_ms.load(Ordering::SeqCst));
+            eprintln!("[xsnap] 预捕获阶段结束：启动后 {elapsed} ms");
         }
         let session = match captured {
             Ok(Some(session)) => session,
