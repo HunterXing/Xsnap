@@ -283,6 +283,31 @@ pub fn show_capture_failure(app: &AppHandle) {
         .show(|_| {});
 }
 
+/// 全局快捷键注册失败时的提示：两个键都占不上，用户按快捷键将毫无反应，必须说明原因和出路。
+pub fn shortcut_failure_tip(shortcut: &str) -> String {
+    let label = if shortcut.trim().is_empty() {
+        "（空）"
+    } else {
+        shortcut
+    };
+    format!(
+        "截图快捷键「{label}」注册失败，可能被其他程序占用。\n\n请在「设置 → 通用 → 截图快捷键」中换一个组合键，或先退出占用该快捷键的程序。"
+    )
+}
+
+/// 弹出快捷键不可用提示框。
+pub fn show_shortcut_failure(app: &AppHandle, shortcut: &str) {
+    use tauri_plugin_dialog::DialogExt;
+    let tip = shortcut_failure_tip(shortcut);
+    eprintln!("[xsnap] {tip}");
+    let _ = app
+        .dialog()
+        .message(tip)
+        .title("Xsnap 快捷键不可用")
+        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+        .show(|_| {});
+}
+
 #[tauri::command]
 async fn choose_directory(app: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
@@ -794,8 +819,23 @@ pub fn run() {
                 }
             }
 
+            // 注册全局快捷键：用户设置 -> 默认键回退；两者都失败时弹窗告知，
+            // 否则用户按快捷键毫无反应却不知道原因。
             if !apply_shortcut(app.handle(), &settings.shortcut) {
-                let _ = apply_shortcut(app.handle(), &settings::Settings::default().shortcut);
+                if apply_shortcut(app.handle(), &settings::Settings::default().shortcut) {
+                    eprintln!(
+                        "[xsnap] 快捷键 {} 注册失败，已回退到默认快捷键",
+                        settings.shortcut
+                    );
+                } else {
+                    let failed = settings.shortcut.clone();
+                    eprintln!("[xsnap] 全局快捷键注册失败：{failed}");
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio_sleep(900).await;
+                        crate::show_shortcut_failure(&handle, &failed);
+                    });
+                }
             }
 
             let args: Vec<String> = std::env::args().collect();
@@ -952,7 +992,7 @@ async fn tokio_sleep(ms: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_failure_tip, detect_session_type};
+    use super::{capture_failure_tip, detect_session_type, shortcut_failure_tip};
 
     #[test]
     fn session_type_detection_prefers_wayland() {
@@ -970,5 +1010,13 @@ mod tests {
         assert!(capture_failure_tip("linux", "wayland").contains("X11"));
         assert!(capture_failure_tip("linux", "x11").contains("无法截取屏幕画面"));
         assert!(capture_failure_tip("windows", "").contains("无法截取屏幕画面"));
+    }
+
+    #[test]
+    fn shortcut_failure_tip_mentions_shortcut_and_fix() {
+        let tip = shortcut_failure_tip("Ctrl+Shift+X");
+        assert!(tip.contains("Ctrl+Shift+X"));
+        assert!(tip.contains("截图快捷键"));
+        assert!(shortcut_failure_tip("").contains("（空）"));
     }
 }
